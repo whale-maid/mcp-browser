@@ -71,6 +71,7 @@ async function ensureManaged() {
       headless: !headful,
       viewport: headful ? null : { width: 1440, height: 900 },
       locale: 'zh-CN',
+      chromiumSandbox: true,
       args: [
         '--no-first-run',
         '--no-default-browser-check',
@@ -901,12 +902,12 @@ const tools = {
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     async run() {
       const out = { current: backendName, backends: {}, focus: readFocus(), notes: readNotes(3) };
-      // managed
-      try {
-        const p = await ensureManaged();
-        out.backends.managed = { ok: true, url: p.url(), title: await p.title().catch(() => '') };
-      } catch (e) {
-        out.backends.managed = { ok: false, error: e.message };
+      // ⚠ 只报"在不在"，**不为了看一眼状态就把浏览器拉起来**——否则一次 browse_session
+      //   会在主人桌面上凭空弹一个 Edge 窗口。要起浏览器由真正的动作去起。
+      if (context && page && !page.isClosed()) {
+        out.backends.managed = { ok: true, url: page.url(), title: await page.title().catch(() => '') };
+      } else {
+        out.backends.managed = { ok: false, hint: '还没起（第一次用 browse_open 会自动起一台）；profile 在 ' + PROFILE_DIR };
       }
       // cdp
       try {
