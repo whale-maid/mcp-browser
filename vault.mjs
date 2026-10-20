@@ -24,44 +24,24 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
-
-const VAULT_FILE = process.env.DSH_SECRETS_FILE || path.join(os.homedir(), '.dsh', 'secrets', 'sites.json');
+// 存取层与录入表解析都搬进 lib/（2026-10-20，给 CLI 与 TUI 共用一份；别再在这儿各写一套）
+import { SITES_FILE as VAULT_FILE, TOKEN_SHAPED, readSites, writeSites } from './lib/store.mjs';
+import { TEMPLATE, parseInput } from './lib/input-table.mjs';
 
 /**
  * API / 上传令牌的样子。这类串**不是网页登录密码** —— 写进登录库，autologin 就会把它
  * 填进登录表单（2026-10-20 血例：两串 GitHub PAT 被当成登录密码塞进来）。
- * 令牌的家是 ~/.dsh/secrets/tokens.json（tools/token-set.mjs）。
+ * 令牌的家是 ~/.dsh/secrets/tokens.json（tools/token-set.mjs）。判据本体在 `lib/store.mjs`。
  */
-const TOKEN_SHAPED = /^(gh[pousr]_|github_pat_|glpat-|sk-|xox[abps]-|AKIA[0-9A-Z]{16})/;
-
 function refuseToken(key) {
   console.error(`× 「${key}」的值看起来是 API / 上传令牌（ghp_ / github_pat_ / sk- …），不是网页登录密码。`);
   console.error(`  令牌别塞登录库，用：node tools/token-set.mjs set ${key} --token <串>`);
   console.error('  登录库 sites.json 只放 autologin 用得上的：账号 + 密码 + 填写选择器。');
 }
 
-function readVault() {
-  try {
-    const raw = JSON.parse(fs.readFileSync(VAULT_FILE, 'utf8'));
-    return raw && typeof raw === 'object' ? raw : {};
-  } catch { return {}; }
-}
-
-function writeVault(v) {
-  fs.mkdirSync(path.dirname(VAULT_FILE), { recursive: true });
-  fs.writeFileSync(VAULT_FILE, JSON.stringify(v, null, 1), { encoding: 'utf8', mode: 0o600 });
-  try {
-    // Windows：断开继承权限，只留当前用户（best-effort，失败不阻塞）
-    if (process.platform === 'win32') {
-      const me = process.env.USERNAME;
-      execFileSync('icacls', [VAULT_FILE, '/inheritance:r', '/grant:r', `${me}:F`], { stdio: 'ignore' });
-    } else {
-      fs.chmodSync(VAULT_FILE, 0o600);
-    }
-  } catch { /* 权限收紧失败不影响可用性，仅少一层保护 */ }
-}
+const readVault = readSites;
+const writeVault = writeSites;
 
 /** 隐藏输入读取密码（TTY）；非 TTY 时退回读一行 */
 function askHidden(prompt) {
@@ -101,105 +81,7 @@ function parseArgs(argv) {
 }
 
 /** 录入表模板：全部示例都注释着，直接导入不会塞进垃圾条目；把要用的块取消注释再改。 */
-const TEMPLATE = `# dsh 凭据录入表 —— 填完保存，然后跑 import 并进凭据库（导入成功后本文件会被删掉）
-#
-# 规则：
-#   * 整行以 # 或 ; 开头 = 注释（值里可以正常出现 #，不截断）
-#   * [站点key] 起一个块，key 就是 autologin 用的那个 site
-#   * 块内写  字段 = 值   （等号两侧空格随意）
-#   * 留空的字段不覆盖库里已有的值
-# 字段：
-#   label        显示名（随便写）
-#   url          登录页地址
-#   user         账号 / 手机号
-#   pass         密码（只写密码型站点；留空则库里保持原样）
-#   mode         password | phone（phone = 手机号 + 验证码）
-#   sel-user     账号输入框选择器       sel-pass   密码输入框
-#   sel-code     验证码输入框选择器     sel-send   发送验证码按钮
-#   sel-submit   登录按钮
-#
-# 填完任选其一跑：
-#   node mcp-browser/vault.mjs import "<本文件路径>" --dry-run     # 先看一眼解析对不对（不写入）
-#   node mcp-browser/vault.mjs import "<本文件路径>"               # 正式导入并删除本文件
-#   node mcp-browser/vault.mjs import "<本文件路径>" --keep        # 导入但保留本文件（不推荐）
-#
-# ---- 例子一：密码型站点（把下面每行前面的 # 去掉，再改成你的站点）----
-# [example-password]
-# label = 示例·密码登录
-# url = https://example.com/login
-# user = your-account
-# pass = your-password
-# mode = password
-# sel-user = input[name="username"]
-# sel-pass = input[name="password"]
-# sel-submit = button[type="submit"]
-#
-# ---- 例子二：手机号 + 验证码站点（mode=phone；验证码后面用 autologin 的 code 参数补）----
-# [example-phone]
-# label = 示例·手机号登录
-# url = https://example.com/login
-# user = 13800000000
-# mode = phone
-# sel-user = input[placeholder="手机号"]
-# sel-code = input[placeholder="验证码"]
-# sel-send = span.code-button
-# sel-submit = button.submit
-#
-# ---- 例子三：小红书（2026-09-18 在真登录页实测命中的选择器，只要把手机号换成你的）----
-# [xiaohongshu]
-# label = 小红书
-# url = https://www.xiaohongshu.com/login
-# user = 13800000000
-# mode = phone
-# sel-user = input[name='xhs-pc-web-phone']
-# sel-code = input[placeholder='输入验证码']
-# sel-send = span.code-button
-# sel-submit = button.submit
-`;
-
-/**
- * 解析录入表（INI 风格，宽松）：`[站点key]` 起块、块内 `字段 = 值`。
- * 容忍：空行、`#`/`;` 整行注释、未知字段（收集为 warning 后忽略）、空值（跳过）。
- * @param {string} text 录入表正文。
- * @returns {{ sites: Record<string, any>, warnings: string[] }} 解析出的站点与我警告。
- */
-function parseInput(text) {
-  const sites = {};
-  const warnings = [];
-  let cur = null;
-  let lineNo = 0;
-  for (const raw of text.split(/\r?\n/)) {
-    lineNo++;
-    const line = raw.trim();
-    if (!line || line.startsWith('#') || line.startsWith(';')) continue;
-    const m = /^\[(.+)\]$/.exec(line);
-    if (m) {
-      cur = m[1].trim();
-      if (!cur) { warnings.push(`第 ${lineNo} 行站点 key 为空，忽略`); cur = null; continue; }
-      if (!sites[cur]) sites[cur] = {};
-      continue;
-    }
-    const eq = line.indexOf('=');
-    if (eq < 0) { warnings.push(`第 ${lineNo} 行既不是 [块] 也不是 字段=值，已忽略：${line.slice(0, 40)}`); continue; }
-    if (!cur) { warnings.push(`第 ${lineNo} 行出现在任何 [站点key] 之前，已忽略`); continue; }
-    const k = line.slice(0, eq).trim().toLowerCase();
-    const v = line.slice(eq + 1).trim();
-    if (!v) continue;
-    const block = sites[cur];
-    if (k === 'url' || k === 'login_url' || k === 'login-url') block.login_url = v;
-    else if (k === 'label') block.label = v;
-    else if (k === 'user' || k === 'username') block.username = v;
-    else if (k === 'pass' || k === 'password') block.password = v;
-    else if (k === 'mode') block.mode = v;
-    else if (k === 'sel-user' || k === 'sel_user') block.selectors = { ...(block.selectors || {}), user: v };
-    else if (k === 'sel-pass' || k === 'sel_pass') block.selectors = { ...(block.selectors || {}), pass: v };
-    else if (k === 'sel-submit' || k === 'sel_submit') block.selectors = { ...(block.selectors || {}), submit: v };
-    else if (k === 'sel-code' || k === 'sel_code') block.selectors = { ...(block.selectors || {}), code: v };
-    else if (k === 'sel-send' || k === 'sel_send') block.selectors = { ...(block.selectors || {}), send_code: v };
-    else warnings.push(`第 ${lineNo} 行未知字段 "${k}"，已忽略`);
-  }
-  return { sites, warnings };
-}
+// 录入表模板与解析器在 ./lib/input-table.mjs（CLI 与 TUI 共用）
 
 const [, , cmd, ...rest] = process.argv;
 const a = parseArgs(rest);

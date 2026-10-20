@@ -10,8 +10,9 @@
 | 路径 | 说明 |
 |---|---|
 | `browser-mcp.mjs` | 服务器本体 |
-| `vault.cmd` / `vault.ps1` | **双击入口**：菜单式凭据录入台（生成/打开录入表、干跑+导入、查站点、删站点、开库文件夹）。`.cmd` 纯 ASCII 只做包装，逻辑在 `.ps1`（UTF-8 带 BOM） |
-| `vault.mjs` | 本地凭据库 CLI（给 `autologin` 用的站点账密，密码不进对话） |
+| `vault.cmd` → `vault-ui.mjs` | ⭐ **双击入口（2026-10-20 改成简易 TUI）**：键盘驱动的全屏凭据台 —— 两个库一张台子上管（站点登录 / 令牌），增删改查、导入录入表、生成模板、开库文件夹。`.cmd` 纯 ASCII 只做包装（`chcp 65001` ＋ 调 node） |
+| `vault.mjs` | 本地凭据库 CLI（给 `autologin` 用的站点账密，密码不进对话）；`vault-ui.mjs` 与它共用 `lib/` |
+| `lib/store.mjs` · `lib/input-table.mjs` | 唯一碰盘的存取层（两库路径、原子写、权限收紧、`TOKEN_SHAPED`）＋ 录入表模板与宽松解析器 |
 | `tests/login-test.html` | **自测靶页**：不联网的假登录页（账号框/密码框/提交/结果区），给 `autologin` 做端到端回归 |
 | `shots/` | 截图输出目录（`OUT_DIR`）；编号按进程内序，重启后从 `mcp-001` 重新计 |
 

@@ -17,7 +17,8 @@ v1.1（2026-09-18）加了两件事：**持久化 browser profile**（登录态�
 |---|---|---|---|
 | 服务器本体 | `browser-mcp.mjs` | MCP stdio 服务器；浏览器生命周期（persistent context / page）；注册并分发工具；readline 解析 stdin 的 JSON-RPC 消息 | dsh 侧的 MCP 客户端挂载逻辑 |
 | 凭据库 CLI | `vault.mjs` | 本机终端里增删查本地凭据库（`path`/`list`/`set`/`show`/`rm`）；**录入表通道**（`template` 出模板 / `import` 并库并默认删表，解析器 `parseInput`）；密码走隐藏输入；写入后收紧文件权限 | 不发起登录、不接触浏览器 |
-| 录入台（双击入口） | `vault.cmd` → `vault.ps1` | 菜单式包装：1 生成/打开录入表 · 2 干跑+导入 · 3 列站点 · 4 删站点 · 5 开库文件夹。本脚本不读/不打印/不缓存账密，只转调 `vault.mjs` | 不含业务逻辑；`.cmd` 纯 ASCII、`.ps1` UTF-8 带 BOM |
+| 存取层（唯一碰盘） | `lib/store.mjs` · `lib/input-table.mjs` | 两库路径（`sites.json` / `tokens.json`）、原子写 ＋ 权限收紧、`TOKEN_SHAPED` 判据；录入表模板与宽松解析器 | 不打印任何值、不写日志 |
+| 录入台（双击入口） | `vault.cmd` → `vault-ui.mjs` | 简易 TUI（零依赖、raw stdin ＋ ANSI）：两库一张台子（站点登录 / 令牌），↑↓ 选、Enter 编辑/保存、`n` 新建、`d` 删除、`i` 导入、`g` 模板、`o` 开库文件夹；密码只显示星号；非 TTY 拒跑并退 2；自检 `--selftest` | 不含业务判断；CLI 半身仍是 `vault.mjs` |
 | 自测靶页 | `tests/login-test.html` | 不联网的假登录页（账号框 / 密码框 / 提交按钮 / 结果区），给 `autologin` 做端到端回归 | 不参与运行时，服务器不加载它 |
 | 截图输出目录 | `shots/` | 工具截图输出（`OUT_DIR`）；编号按进程内序，重启后从 `mcp-001` 重计 | 截图的清理或轮转 |
 | 持久化 profile | `~/.dsh/browser-profile`（`DSH_BROWSER_PROFILE` 可覆盖） | 存放 Cookie/登录态，跨浏览器重启保留 | 不存放账密 |
