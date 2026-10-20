@@ -32,6 +32,8 @@ import { TEMPLATE, parseInput } from './lib/input-table.mjs';
 const CSI = '\u001b[';
 const ALT_ON = `${CSI}?1049h`, ALT_OFF = `${CSI}?1049l`;
 const CUR_OFF = `${CSI}?25l`, CUR_ON = `${CSI}?25h`;
+//: 关掉自动折行：终端写到最后一列会自己换行 ⇒ 整帧错位、底栏被顶出画面（2026-10-20 现场）
+const WRAP_OFF = `${CSI}?7l`, WRAP_ON = `${CSI}?7h`;
 
 /** 显示宽度（CJK 算 2 列） */
 function wcw(str) {
@@ -49,11 +51,14 @@ function wcw(str) {
   return w;
 }
 const pad = (s, w) => { const d = w - wcw(s); return d > 0 ? s + ' '.repeat(d) : s; };
+/** 截到**不超过** w 列：放不下就先用 '…' 占掉最后一列（⛔ 不能返回 w+1，否则终端会折行） */
 function clip(s, w) {
+  const str = String(s);
+  if (wcw(str) <= w) return str;
   let out = '', used = 0;
-  for (const ch of String(s)) {
+  for (const ch of str) {
     const cw = wcw(ch);
-    if (used + cw > w) return out + '…';
+    if (used + cw > w - 1) return out + '…';
     out += ch; used += cw;
   }
   return out;
@@ -239,15 +244,22 @@ function openPath(p) {
 }
 
 // ───────────────────────────────────────────── 画面
+/**
+ * 画面尺寸。⚠ 终端里**永远留一列不写**（写到最后一列会自动折行 ⇒ 整帧错位、
+ * 底栏被顶出画面 —— 2026-10-20 现场就是这么"被盖住"的）。
+ * 另：`VAULT_TUI_COLS/ROWS` 只为自测（非 TTY 时 columns 是 undefined）。
+ */
 function size() {
-  return { w: Math.max(40, Math.min(process.stdout.columns || 100, 120)), h: Math.max(12, process.stdout.rows || 30) };
+  const cols = Number(process.env.VAULT_TUI_COLS) || process.stdout.columns || 80;
+  const rows = Number(process.env.VAULT_TUI_ROWS) || process.stdout.rows || 30;
+  return { w: Math.max(40, Math.min(cols, 160)), h: Math.max(12, rows) };
 }
 
 function header(w) {
   const tab = (name, on) => (on ? `\u001b[7m ${name} \u001b[27m` : ` ${name} `);
   const line1 = `${pad('凭据台', 8)}${tab('站点登录 ' + Object.keys(S.sites).length, S.view === 'sites')}${tab('令牌 ' + Object.keys(S.tokens.tokens || {}).length, S.view === 'tokens')}`;
   const line2 = `库：${clip(SITES_FILE.replace(os.homedir(), '~'), w - 4)}`;
-  return [clip(line1, w), clip(line2, w), '─'.repeat(w)];
+  return [clip(line1, w - 1), clip(line2, w - 1), '─'.repeat(w - 1)];
 }
 
 function footer(w) {
@@ -259,7 +271,7 @@ function footer(w) {
         ? '↑↓ 选 · Enter 编辑 · n 新建 · d 删除 · t 切站点库 · r 重载 · ? 帮助 · q 退出'
         : '↑↓ 选 · Enter 编辑 · n 新建 · d 删除 · t 切令牌库 · i 导入 · g 模板 · o 开文件夹 · r 重载 · q 退出';
   const color = { ok: '\u001b[32m', warn: '\u001b[33m', bad: '\u001b[31m', dim: '\u001b[2m' }[S.tone] || '';
-  return ['─'.repeat(w), color + clip(S.msg || ' ', w - 1) + '\u001b[0m', '\u001b[2m' + clip(hint, w - 1) + '\u001b[0m'];
+  return ['─'.repeat(w - 1), color + clip(S.msg || ' ', w - 2) + '\u001b[0m', '\u001b[2m' + clip(hint, w - 2) + '\u001b[0m'];
 }
 
 function listLines(w, h) {
@@ -270,10 +282,13 @@ function listLines(w, h) {
   if (S.cursor >= S.offset + bodyH) S.offset = S.cursor - bodyH + 1;
   const out = [];
   if (!all.length) {
-    out.push('  (空 —— 按 n 新建，或按 i 导入录入表)');
+    out.push(clip('  (空 —— 按 n 新建，或按 i 导入录入表)', w - 1));
     return out;
   }
-  const keyW = Math.min(22, Math.max(8, ...all.map(([k]) => wcw(k))));
+  // 窄窗自适应：先砍"选择器"那一列，再砍模式，最后只留 key ＋ 名称 ＋ 有无
+  const narrow = w < 96;
+  const veryNarrow = w < 72;
+  const keyW = Math.min(22, Math.max(6, ...all.map(([k]) => wcw(k))));
   for (let i = S.offset; i < Math.min(all.length, S.offset + bodyH); i++) {
     const [key, rec] = all[i];
     const on = i === S.cursor;
@@ -281,51 +296,58 @@ function listLines(w, h) {
     let line;
     if (S.view === 'tokens') {
       const d = describeToken(rec);
-      line = `${pad(key, keyW)}  ${pad(clip(d.label, 18), 18)} ${pad(d.host || '-', 14)} ${pad(d.account || '-', 12)} ${d.len} 字符`;
+      line = veryNarrow
+        ? `${pad(key, keyW)}  ${clip(d.label, Math.max(6, w - keyW - 8))} ${d.len}`
+        : `${pad(key, keyW)}  ${pad(clip(d.label, 18), 18)} ${narrow ? '' : pad(d.host || '-', 14) + ' '}${pad(d.account || '-', 12)} ${d.len} 字符`;
     } else {
       const d = describeSite(rec);
-      line = `${pad(key, keyW)}  ${pad(clip(d.label, 16), 16)} ${pad(d.mode, 8)} 账号${d.has_user ? '有' : '无'} 密码${d.has_pass ? '有' : '无'} 选择器 ${d.selectors.join(',') || '-'}`;
+      const flags = `账号${d.has_user ? '有' : '无'} 密码${d.has_pass ? '有' : '无'}`;
+      line = veryNarrow
+        ? `${pad(key, keyW)}  ${clip(d.label, Math.max(6, w - keyW - 12))} ${d.has_pass ? '密' : '-'}`
+        : narrow
+          ? `${pad(key, keyW)}  ${pad(clip(d.label, 14), 14)} ${pad(d.mode, 8)} ${flags}`
+          : `${pad(key, keyW)}  ${pad(clip(d.label, 16), 16)} ${pad(d.mode, 8)} ${flags} 选择器 ${d.selectors.join(',') || '-'}`;
     }
-    if (cand) line = `${line}   ← 再按 y 删除`;
-    out.push((on ? '\u001b[7m' : '') + clip(' ' + line, w) + '\u001b[27m' + (on ? '' : ''));
+    if (cand) line = `${line}  ← 再按 y 删除`;
+    out.push((on ? '\u001b[7m' : '') + clip(' ' + line, w - 1) + '\u001b[27m');
   }
   return out;
 }
 
 function editLines(w, h) {
   const e = S.edit;
-  const out = [`${e.isNew ? '新建' : '编辑'}${e.kind === 'site' ? '站点登录' : '令牌'}　key = ${e.key || '(输入)'}`];
-  if (e.isNew) out.push('\u001b[2m key 用英文/数字/短横（如 weibo、github-classic）\u001b[0m');
+  const out = [clip(`${e.isNew ? '新建' : '编辑'}${e.kind === 'site' ? '站点登录' : '令牌'}　key = ${e.key || '(输入)'}`, w - 1)];
+  if (e.isNew) out.push(clip(' key 用英文/数字/短横（如 weibo、github-classic）', w - 1));
   out.push('');
   for (let i = 0; i < e.fields.length; i++) {
     const f = e.fields[i];
     const on = i === e.i;
     const shown = f.secret ? mask((f.value || '').length) : (f.value || '');
     const val = f.secret ? (f.value ? shown : (f.hint || '(空)')) : (f.value || f.hint || '');
-    const line = `${pad(f.label, 12)} ${f.secret ? '[' + clip(val, Math.max(8, w - 20)) + ']' : clip(val, Math.max(8, w - 20))}`;
-    out.push((on ? '\u001b[7m ' + clip(line, w - 1) + '\u001b[27m' : ' ' + clip(line, w - 1)));
+    const line = `${pad(clip(f.label, 10), 10)} ${f.secret ? '[' + clip(val, Math.max(6, w - 16)) + ']' : clip(val, Math.max(6, w - 12))}`;
+    out.push((on ? '\u001b[7m ' + clip(line, w - 2) + ' \u001b[27m' : ' ' + clip(line, w - 1)));
   }
   out.push('');
-  out.push(`\u001b[2m ${S.msg}\u001b[0m`);
+  out.push('\u001b[2m' + clip(' ' + S.msg, w - 2) + '\u001b[0m');
   return out;
 }
 
 function askLines(w) {
   const a = S.ask || { prompt: '?', value: '' };
   return [
-    `${a.prompt}`,
+    clip(a.prompt, w - 1),
     '',
-    `> ${clip(a.value || '', Math.max(10, w - 4))}\u001b[7m \u001b[27m`,
+    `> ${clip(a.value || '', Math.max(6, w - 6))}\u001b[7m \u001b[27m`,
     '',
-    `\u001b[2m ${S.msg}\u001b[0m`,
+    '\u001b[2m' + clip(' ' + S.msg, w - 2) + '\u001b[0m',
   ];
 }
 
-function paint() {
-  const { w, h } = size();
+/** 组装一帧（不写屏）—— 自测拿它量宽度 */
+function buildFrame(w, h) {
   let body;
   if (S.view === 'help') {
-    body = HELP.map((l) => clip(l, w));
+    body = HELP.map((l) => clip(l, w - 1));
   } else if (S.view === 'edit') {
     body = editLines(w, h);
   } else if (S.view === 'ask') {
@@ -335,8 +357,15 @@ function paint() {
   }
   const lines = [...header(w), ...body];
   const foot = footer(w);
-  const padN = Math.max(0, h - lines.length - foot.length);
-  const frame = [...lines, ...Array(padN).fill(''), ...foot];
+  const avail = Math.max(1, h - foot.length);
+  const frame = [...lines.slice(0, avail)];
+  while (frame.length < avail) frame.push('');
+  return [...frame, ...foot];
+}
+
+function paint() {
+  const { w, h } = size();
+  const frame = buildFrame(w, h);
   process.stdout.write(`${CSI}H` + frame.map((l) => l + '\u001b[K').join('\r\n') + `${CSI}J`);
 }
 
@@ -448,7 +477,7 @@ let restored = false;
 function restore() {
   if (restored) return;
   restored = true;
-  try { process.stdout.write(CUR_ON + ALT_OFF); } catch { /* ignore */ }
+  try { process.stdout.write(WRAP_ON + CUR_ON + ALT_OFF); } catch { /* ignore */ }
   try { process.stdin.setRawMode(false); } catch { /* ignore */ }
   try { process.stdin.pause(); } catch { /* ignore */ }
 }
@@ -474,7 +503,7 @@ function main() {
     console.error('这是交互式界面，要在真终端里跑（双击 vault.cmd）。自检用 --selftest。');
     process.exit(2);
   }
-  process.stdout.write(ALT_ON + CUR_OFF + `${CSI}2J`);
+  process.stdout.write(ALT_ON + CUR_OFF + WRAP_OFF + `${CSI}2J`);
   process.stdin.setRawMode(true);
   process.stdin.resume();
   process.stdin.setEncoding('utf8');
@@ -540,12 +569,29 @@ async function selftest() {
 const args = process.argv.slice(2);
 if (args.includes('--selftest')) { await selftest(); }
 else if (args.includes('--paint-test')) {
-  // 渲染面自测：非 TTY 下把每种视图画一遍（证明渲染路径不炸；不碰真库、不写盘）
+  // 渲染面自测：四种视图 × 四种窗宽，**每一行都必须塞得进 w-1 列**（否则终端会折行、底栏被顶出去）
   load();
-  for (const v of ['sites', 'tokens', 'help']) { S.view = v; paint(); }
-  S.view = 'sites'; S.msg = '渲染自测'; S.tone = 'ok';
-  beginEdit('site', 'demo', true, null); paint(); S.view = 'sites';
-  beginAsk('新 key', 'demo', () => {}); paint();
-  console.log('\n-- paint ok（四种视图都画得出） --');
-  process.exit(0);
+  const strip = (s) => s.replace(/\u001b\[[0-9;]*[A-Za-z]/g, '');
+  const results = [];
+  const widths = [40, 60, 80, 120];
+  const heights = [12, 24, 30, 50];
+  for (const w of widths) {
+    for (const h of heights) {
+      for (const view of ['sites', 'tokens', 'help', 'edit', 'ask']) {
+        S.view = view;
+        if (view === 'edit') beginEdit('site', 'demo', true, { label: '演示站点', login_url: 'https://example.com/login', selectors: { user: '#u', pass: '#p', submit: 'button' } });
+        if (view === 'ask') beginAsk('新 key', 'a-very-long-default-value-for-testing', () => {});
+        const frame = buildFrame(w, h);
+        const over = frame.filter((l) => wcw(strip(l)) > w - 1);
+        const tall = frame.length > h;
+        results.push([`${w}x${h} ${view}`, over.length === 0 && !tall, over.length ? `超宽 ${over.length} 行（最多 ${Math.max(...over.map((l) => wcw(strip(l))))}）` : (tall ? `行数 ${frame.length} > ${h}` : '')]);
+      }
+    }
+  }
+  S.view = 'sites'; S.msg = ''; S.tone = 'dim';
+  paint();
+  for (const [name, ok, extra] of results) if (!ok) console.log(`FAIL ${name}  ${extra}`);
+  const bad = results.filter((r) => !r[1]).length;
+  console.log(`\n-- paint ${bad ? 'FAIL' : 'ok'}：${results.length} 组合（4 宽 × 4 高 × 5 视图），超宽/超行 ${bad} 处 --`);
+  process.exit(bad ? 1 : 0);
 } else main();
