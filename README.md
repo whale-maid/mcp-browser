@@ -63,6 +63,18 @@ agent 侧两个工具：
 `mode` 两种：`password`（填账号+密码）、`phone`（填手机号 → 点 `send_code` 取码 → 用 `autologin({site, code})` 补验证码）。
 扫码登录的站点没有 `autologin` 可用，靠持久化 profile 扫一次即可。
 
+#### 两类凭据别混（2026-10-20 拆开）
+
+| 库 | 放什么 | 谁写 | 谁读 |
+|---|---|---|---|
+| `~/.dsh/secrets/sites.json` | **站点登录**：账号 + 密码 + 填写选择器（能喂给 `autologin` 的） | 主人用 `vault.mjs` / 录入表 | `login_sites` · `autologin` |
+| `~/.dsh/secrets/tokens.json` | **API / 上传令牌**：GitHub PAT、`sk-…` 这类 | `node tools/token-set.mjs set <key>` | `tools/vault-get.mjs`（git 的 `GIT_ASKPASS`）· `tools/gh-create-repo.mjs` · `tools/gh-api-probe.mjs` |
+
+血例：2026-10-20 之前两串 GitHub 上传令牌被写进了登录库的**密码位**（还带着 `#login_field` / `#password` 选择器），
+于是 `login_sites` 把它们当"GitHub 登录密码"列出来，`autologin github` 会把 token 往登录表单里填。
+现已**机器拦**：`vault.mjs set` / `import` 见到令牌样子的值（`ghp_` / `github_pat_` / `sk-` / `glpat-` / `xox?-` / `AKIA…`）
+直接**拒绝写入**并指向 `token-set.mjs`。两个库互不复制、也不互相回落 —— 一个键在哪个库，取决于它是哪一类。
+
 **注意**：改完本目录的服务器代码后必须**重启一次 dsh web**，否则 MCP 子进程还是旧代码、看不到新工具。
 
 ### 3. 简单录入表：填个文件就能加站点（2026-09-24 增）

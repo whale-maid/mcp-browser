@@ -21,7 +21,8 @@ v1.1（2026-09-18）加了两件事：**持久化 browser profile**（登录态�
 | 自测靶页 | `tests/login-test.html` | 不联网的假登录页（账号框 / 密码框 / 提交按钮 / 结果区），给 `autologin` 做端到端回归 | 不参与运行时，服务器不加载它 |
 | 截图输出目录 | `shots/` | 工具截图输出（`OUT_DIR`）；编号按进程内序，重启后从 `mcp-001` 重计 | 截图的清理或轮转 |
 | 持久化 profile | `~/.dsh/browser-profile`（`DSH_BROWSER_PROFILE` 可覆盖） | 存放 Cookie/登录态，跨浏览器重启保留 | 不存放账密 |
-| 本地凭据库 | `~/.dsh/secrets/sites.json`（`DSH_SECRETS_FILE` 可覆盖） | 站点登录页地址、填表选择器、账号、密码 | 不参与版本控制；不进对话/返回值/日志 |
+| 本地登录凭据库 | `~/.dsh/secrets/sites.json`（`DSH_SECRETS_FILE` 可覆盖） | **只放站点登录**：登录页地址、填表选择器、账号、密码（`login_sites` / `autologin` 用） | 不放 API/上传令牌；不参与版本控制；不进对话/返回值/日志 |
+| API / 上传令牌库 | `~/.dsh/secrets/tokens.json`（`DSH_TOKENS_FILE` 可覆盖） | `tools/token-set.mjs` 写；`tools/vault-get.mjs`（git 的 `GIT_ASKPASS`）与 `tools/gh-create-repo.mjs` / `gh-api-probe.mjs` 读 | 与登录库**互不复制、互不回落**；不进 mcp-browser 的 `login_sites` |
 | 依赖（运行时解析） | `D:/deepseek-harness/node_modules/.pnpm/playwright-core@1.61.1/...` | 浏览器驱动 | — |
 | 系统 Edge | `C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe` | 浏览器可执行文件 | — |
 

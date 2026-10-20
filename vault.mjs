@@ -15,6 +15,12 @@
 //   node mcp-browser/vault.mjs set weibo --url https://weibo.com/login.php --user me@example.com   # 密码隐藏输入
 //   node mcp-browser/vault.mjs show xiaohongshu
 //   node mcp-browser/vault.mjs rm weibo
+//
+// ⚠ 本库只放**站点登录账密**（账号 + 密码 + 填写选择器），给 login_sites / autologin 用。
+//   API / 上传令牌（GitHub PAT、sk-… 这类）**不是登录密码**，放另一个库：
+//   ~/.dsh/secrets/tokens.json <- tools/token-set.mjs（git 的 GIT_ASKPASS 与 gh-* 脚本读它）。
+//   2026-10-20 血例：两串 GitHub 上传令牌被当成登录密码写进了本库，autologin 会拿它们去填
+//   github.com 的登录表单 —— 现已在 set / import 处拦下（TOKEN_SHAPED）。
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -22,6 +28,19 @@ import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
 
 const VAULT_FILE = process.env.DSH_SECRETS_FILE || path.join(os.homedir(), '.dsh', 'secrets', 'sites.json');
+
+/**
+ * API / 上传令牌的样子。这类串**不是网页登录密码** —— 写进登录库，autologin 就会把它
+ * 填进登录表单（2026-10-20 血例：两串 GitHub PAT 被当成登录密码塞进来）。
+ * 令牌的家是 ~/.dsh/secrets/tokens.json（tools/token-set.mjs）。
+ */
+const TOKEN_SHAPED = /^(gh[pousr]_|github_pat_|glpat-|sk-|xox[abps]-|AKIA[0-9A-Z]{16})/;
+
+function refuseToken(key) {
+  console.error(`× 「${key}」的值看起来是 API / 上传令牌（ghp_ / github_pat_ / sk- …），不是网页登录密码。`);
+  console.error(`  令牌别塞登录库，用：node tools/token-set.mjs set ${key} --token <串>`);
+  console.error('  登录库 sites.json 只放 autologin 用得上的：账号 + 密码 + 填写选择器。');
+}
 
 function readVault() {
   try {
@@ -214,6 +233,7 @@ if (cmd === 'path') {
     password = await askHidden(`输入 ${key} 的密码（不回显，直接回车=跳过）: `);
     if (!password) password = undefined;
   }
+  if (password && TOKEN_SHAPED.test(password)) { refuseToken(key); process.exit(1); }
 
   vault[key] = {
     label: a.label || cur.label || key,
@@ -260,6 +280,12 @@ if (cmd === 'path') {
   if (!keys.length) {
     console.error('录入表里没有解析到任何 [站点key] 块（示例块是不是还整行注释着？）');
     for (const w of warnings) console.error(`[!] ${w}`);
+    process.exit(1);
+  }
+  const tokenKeys = keys.filter((k) => TOKEN_SHAPED.test(sites[k].password || (vault[k] || {}).password || ''));
+  if (tokenKeys.length) {
+    for (const k of tokenKeys) refuseToken(k);
+    console.error('导入已中止（一条都没写）。令牌请改用 tools/token-set.mjs。');
     process.exit(1);
   }
   if (a['dry-run'] === true) {
