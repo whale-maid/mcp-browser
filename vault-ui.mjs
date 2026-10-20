@@ -15,12 +15,16 @@
  *   n 新建   d 删除（再按一次 y 确认）   t 切令牌库 / 站点库   i 导入录入表
  *   g 生成录入表模板   o 打开库文件夹   r 重载   ? 帮助   q 退出
  *
- * 自检（不碰真库、不需要 TTY）：`node vault-ui.mjs --selftest`
+ * 自检（不碰真库、不需要 TTY）：
+ *   `node vault-ui.mjs --selftest`   存取层
+ *   `node vault-ui.mjs --paint-test` 渲染面（宽 × 高 × 视图）
+ *   `node vault-ui.mjs --flow-test`  键盘流程（新建 → 填写 → 保存 → 令牌样值被拒 → 删除）
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import {
   SITES_FILE, TOKENS_FILE, TOKEN_SHAPED,
   readSites, readTokens, writeSites, writeTokens,
@@ -266,7 +270,9 @@ function footer(w) {
   const hint = S.view === 'edit'
     ? '↑↓/Tab 换字段 · Enter 保存 · Esc 取消 · Ctrl+U 清空本格'
     : S.view === 'ask'
-      ? '输入路径后 Enter · Esc 取消'
+      ? (S.ask && S.ask.kind === 'import'
+        ? 'Enter 导入（用上面的路径）· 可先改路径 · Esc 取消'
+        : '敲 key 后 Enter 进入字段表 · Esc 取消')
       : S.view === 'tokens'
         ? '↑↓ 选 · Enter 编辑 · n 新建 · d 删除 · t 切站点库 · r 重载 · ? 帮助 · q 退出'
         : '↑↓ 选 · Enter 编辑 · n 新建 · d 删除 · t 切令牌库 · i 导入 · g 模板 · o 开文件夹 · r 重载 · q 退出';
@@ -333,9 +339,10 @@ function editLines(w, h) {
 }
 
 function askLines(w) {
-  const a = S.ask || { prompt: '?', value: '' };
+  const a = S.ask || { prompt: '?', hint: '', value: '' };
   return [
     clip(a.prompt, w - 1),
+    ...(a.hint ? [''].concat(a.hint.split('\n').map((l) => '\u001b[2m' + clip(' ' + l, w - 2) + '\u001b[0m')) : []),
     '',
     `> ${clip(a.value || '', Math.max(6, w - 6))}\u001b[7m \u001b[27m`,
     '',
@@ -427,20 +434,29 @@ function onKey(key) {
   if (key === 'g') { doTemplate(); return; }
   if (key === 'i') {
     const p = path.join(path.dirname(SITES_FILE), 'sites.input.ini');
-    S.lastView = S.view;
-    S.ask = { prompt: '录入表路径', value: p, done: (v) => { doImport(v); } };
-    S.view = 'ask';
+    beginAsk({
+      kind: 'import',
+      prompt: '从录入表导入 —— 给文件路径',
+      hint: `默认就在库里旁边：${p}\n（没有录入表？先按 g 生成模板；Enter 直接导入，Esc 取消）`,
+      value: p,
+      done: (v) => { doImport(v); },
+    });
     return;
   }
   if (key === 'n') {
-    S.lastView = S.view;
-    const suggest = S.view === 'tokens' ? '' : '';
-    beginAsk('新 key', suggest, (keyName) => {
-      const k = (keyName || '').trim();
-      if (!k) { say('已取消（key 为空）', 'dim'); return; }
-      const kind = S.view === 'tokens' ? 'token' : 'site';
-      const rec = kind === 'site' ? S.sites[k] : (S.tokens.tokens || {})[k];
-      beginEdit(kind, k, !rec, rec);
+    beginAsk({
+      kind: 'key',
+      prompt: S.view === 'tokens' ? '建令牌 —— 先给这个令牌起个 key' : '建站点 —— 先给这个站点起个 key',
+      hint: '英文 / 数字 / 短横，例如 weibo、github-classic、_selftest\n敲完按 Enter 进入字段表（名称 / 登录页 / 账号 / 密码 / 选择器）',
+      value: '',
+      done: (keyName) => {
+        const k = (keyName || '').trim();
+        if (!k) { say('没输入 key，已取消', 'dim'); return; }
+        const kind = S.view === 'tokens' ? 'token' : 'site';
+        const rec = kind === 'site' ? S.sites[k] : (S.tokens.tokens || {})[k];
+        if (rec) say(`${k} 已存在 —— 是在改它（要新建就换个 key）`, 'warn');
+        beginEdit(kind, k, !rec, rec);
+      },
     });
     return;
   }
@@ -466,9 +482,11 @@ function onKey(key) {
   S.confirm = null;
 }
 
-function beginAsk(prompt, value, done) {
+function beginAsk({ kind = 'key', prompt, hint = '', value = '', done }) {
   S.lastView = S.view;
-  S.ask = { prompt, value: value || '', done };
+  S.msg = '';
+  S.tone = 'dim';
+  S.ask = { kind, prompt, hint, value, done };
   S.view = 'ask';
 }
 
@@ -566,6 +584,64 @@ async function selftest() {
   process.exit(bad ? 1 : 0);
 }
 
+/** 键盘流程自测：走真实的 onKey / saveEdit 路径（跑在 `--flow-test` 起的子进程里，库已指到临时路径） */
+function flowTest() {
+  const results = [];
+  const t = (name, ok, extra = '') => results.push(`${ok ? 'ok  ' : 'FAIL'} ${name}${extra ? '  ' + extra : ''}`);
+  load();
+  t('起步是空库', Object.keys(S.sites).length === 0);
+
+  // ① n → 敲 key → Enter → 进字段表
+  onKey('n');
+  t('按 n 进「起 key」那一屏', S.view === 'ask' && S.ask.kind === 'key');
+  for (const ch of 'weibo') onKey(ch);
+  onKey('ENTER');
+  t('敲 weibo + Enter 进字段表', S.view === 'edit' && S.edit.key === 'weibo' && S.edit.isNew === true);
+
+  // ② 填字段 → 保存
+  const set = (k, v) => { const f = S.edit.fields.find((x) => x.k === k); if (f) f.value = v; };
+  set('label', '微博'); set('login_url', 'https://weibo.com/login.php'); set('username', 'me');
+  set('password', 'pa#ss=word'); set('sel_user', '#u'); set('sel_pass', '#p'); set('sel_submit', 'button');
+  onKey('ENTER');
+  const rec = S.sites.weibo;
+  t('保存回列表', S.view === 'sites');
+  t('字段落对了', rec && rec.login_url === 'https://weibo.com/login.php' && rec.username === 'me'
+    && rec.password === 'pa#ss=word' && rec.selectors.user === '#u' && rec.selectors.submit === 'button');
+  t('重读盘也在（真写进去了）', readSites().weibo && readSites().weibo.password === 'pa#ss=word');
+
+  // ③ 令牌样值不许进登录库
+  onKey('n');
+  for (const ch of 'gh-test') onKey(ch);
+  onKey('ENTER');
+  set('label', 'x'); set('login_url', 'https://github.com/login'); set('password', 'ghp_FAKEFAKEFAKE');
+  onKey('ENTER');
+  t('令牌样值被拒、仍停在编辑态', S.view === 'edit' && !S.sites['gh-test']);
+  onKey('ESC');
+
+  // ④ 令牌库：新建 → 保存
+  onKey('t');
+  t('切到令牌库', S.view === 'tokens');
+  onKey('n');
+  for (const ch of 'gh') onKey(ch);
+  onKey('ENTER');
+  t('令牌新建进字段表', S.view === 'edit' && S.edit.kind === 'token');
+  set('label', 'gh'); set('token', 'x'.repeat(40));
+  onKey('ENTER');
+  t('令牌保存（只报长度）', S.view === 'tokens' && (S.tokens.tokens.gh || {}).token === 'x'.repeat(40));
+
+  // ⑤ 删除要按两下：d 之后还得 y
+  onKey('t');
+  onKey('d');
+  t('d 只是挂起确认', S.view === 'sites' && S.sites.weibo && S.confirm && S.confirm.key === 'weibo');
+  onKey('y');
+  t('再按 y 才真删', S.view === 'sites' && !S.sites.weibo && S.confirm === null);
+
+  console.log(results.join('\n'));
+  const bad = results.filter((r) => r.startsWith('FAIL')).length;
+  console.log(bad ? `\n${bad} 项没对上` : `\n全过（${results.length} 项）`);
+  process.exit(bad ? 1 : 0);
+}
+
 const args = process.argv.slice(2);
 if (args.includes('--selftest')) { await selftest(); }
 else if (args.includes('--paint-test')) {
@@ -580,7 +656,7 @@ else if (args.includes('--paint-test')) {
       for (const view of ['sites', 'tokens', 'help', 'edit', 'ask']) {
         S.view = view;
         if (view === 'edit') beginEdit('site', 'demo', true, { label: '演示站点', login_url: 'https://example.com/login', selectors: { user: '#u', pass: '#p', submit: 'button' } });
-        if (view === 'ask') beginAsk('新 key', 'a-very-long-default-value-for-testing', () => {});
+        if (view === 'ask') beginAsk({ kind: 'key', prompt: '建站点 —— 先给这个站点起个 key', hint: '英文 / 数字 / 短横，例如 weibo\na-very-long-default-value-for-testing', value: 'a-very-long-default-value-for-testing', done: () => {} });
         const frame = buildFrame(w, h);
         const over = frame.filter((l) => wcw(strip(l)) > w - 1);
         const tall = frame.length > h;
@@ -594,4 +670,14 @@ else if (args.includes('--paint-test')) {
   const bad = results.filter((r) => !r[1]).length;
   console.log(`\n-- paint ${bad ? 'FAIL' : 'ok'}：${results.length} 组合（4 宽 × 4 高 × 5 视图），超宽/超行 ${bad} 处 --`);
   process.exit(bad ? 1 : 0);
+} else if (args.includes('--flow-test')) {
+  // 交互流程自测：把 store 指到临时库，再**用同一套键盘处理**把「新建 / 保存 / 拒绝 / 删除」走一遍
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vaultflow-'));
+  const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--flow-test-run'], {
+    env: { ...process.env, DSH_SECRETS_FILE: path.join(dir, 'sites.json'), DSH_TOKENS_FILE: path.join(dir, 'tokens.json') },
+    stdio: 'inherit',
+  });
+  child.on('exit', (code) => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ } process.exit(code ?? 1); });
+} else if (args.includes('--flow-test-run')) {
+  flowTest();
 } else main();
