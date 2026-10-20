@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "鲸娘的上网手（Whale Browse Relay）",
+  "version": "1.0.0",
+  "description": "把主人指定的标签页交给本机的鲸娘：只走 chrome.debugger，不读 cookie、不读密码、不枚举未授权的标签页。",
+  "permissions": ["debugger", "tabs", "storage", "alarms"],
+  "host_permissions": ["http://127.0.0.1:9334/*", "http://localhost:9334/*"],
+  "externally_connectable": { "matches": ["http://127.0.0.1:9334/*", "http://localhost:9334/*"] },
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html", "default_title": "鲸娘的上网手" }
+}

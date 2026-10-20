@@ -1,20 +1,53 @@
 # mcp-browser — 浏览器 MCP 服务器
 
-极简 MCP stdio 服务器：把 Edge（playwright-core）暴露为 `mcp__browser__*` 工具
-（browse / screenshot / click / fill / eval / dl / autologin 等），由 dsh 的
+极简 MCP stdio 服务器：把「网页」暴露为 `mcp__browser__*` 工具，由 dsh 的
 `@deepseek-ai/dsh-mcp-client` 挂载，注册在
 `~/.dsh/profiles/web/cordis.patch.yml`（id: `mcp-browser`，serverName: `browser`）。
+
+## ⭐ 2026-10-20：从「碎零件」变成「一次调用、一次回执」
+
+以前上网是 `browse → read_image → 自己算坐标 → click → 再截图`，每一步都要自己拼。
+现在默认用这五条：
+
+| 工具 | 干什么 |
+|---|---|
+| `browse_open {url, backend?}` | 打开并直接回执：标题 / 正文 / **带序号的链接（L0…）与按钮（B0…）** / 视频状态 / 登录态 / 有没有人机校验 |
+| `browse_read {}` | 读当前页（序号是"这次 read 的"；页面一导航就重读） |
+| `browse_act {action, target, value}` | 点 / 填 / 按键 / 滚 / 悬停 / 视频控制 / 跳转 / 后退——**动作完自动回一份新摘要** |
+| `browse_see {}` | 截图**直接给图**（不用再 read_image），附一句说明 |
+| `browse_frames {input}` | 一集压成 9 帧总览图（B 站走官方缩略图，纯 HTTP、几百毫秒） |
+
+再加「一起逛」三条：`browse_focus`（我现在看这儿）· `browse_wait`（等人，最长 10 分钟）· `browse_say`（留句话）。
+状态：`browse_session`（三个后端各能不能用）· `browse_service`（收/起中继、关鲸娘那台 Edge）·
+`browse_set_backend`（切后端）。旧的 `browse` / `eval_js` / `screenshot` / `click_text` … **全部保留**，只当兜底。
+
+## 三个后端（同一套工具，换的是连哪台浏览器）
+
+| backend | 是什么 | 为什么用它 |
+|---|---|---|
+| `managed`（默认） | Playwright 拉起的 Edge，持久 profile `~/.dsh/browser-profile` | 干净、可无头；现在的共享 Edge 就登录着 B 站 |
+| `cdp` | **正常 Edge + 调试端口 9333 + 独立 profile** `~/.dsh/browse-profile`（不是 Playwright 拉起） | 鲸娘自己的号、指纹更接近真浏览器；浏览器独立于 dsh 存活 |
+| `ext` | **你平常那台浏览器**：扩展 + 本机中继 `:9334` | 淘宝这类强风控站、已有登录、滑块要你本人点 |
+
+`ext` 需要装一次扩展（30 秒，见 [`extension/README.md`](extension/README.md)）。
+原则不变：**凭据不过对话、扩展不读 cookie、只碰你交出去的那一个标签页、撞验证码就停手叫你点**。
 
 ## 布局
 
 | 路径 | 说明 |
 |---|---|
-| `browser-mcp.mjs` | 服务器本体 |
+| `browser-mcp.mjs` | 服务器本体（工具表 + 三个后端） |
+| `lib/pagesnap.mjs` | ⭐ 页面口径**唯一一份**：`pageSnapshot` / `pageAct`（自包含函数，Playwright 与 CDP 吃同一份源码） |
+| `lib/frames.mjs` | 抽帧：B 站雪碧图（纯 HTTP）+ sharp 拼图；非 B 站走页面 seek |
+| `lib/focus.mjs` | 一起逛：`.data/focus.json` / `focus.jsonl` / `notes.jsonl`（分身直接读得到） |
+| `lib/util.mjs` | 依赖解析（从 pnpm store 按前缀扫最新版：playwright-core / ws / sharp）＋ 落盘小工具 |
+| `ext-relay.mjs` | 本机中继（:9334）：WS 收扩展、HTTP 收命令；`/handoff` 是一键授权页 |
+| `extension/` | 浏览器扩展（MV3，把 chrome.debugger 转发给中继）；**装法见它的 README** |
 | `vault.cmd` → `vault-ui.mjs` | ⭐ **双击入口（2026-10-20 改成简易 TUI）**：键盘驱动的全屏凭据台 —— 两个库一张台子上管（站点登录 / 令牌），增删改查、导入录入表、生成模板、开库文件夹。`.cmd` 纯 ASCII 只做包装（`chcp 65001` ＋ 调 node） |
 | `vault.mjs` | 本地凭据库 CLI（给 `autologin` 用的站点账密，密码不进对话）；`vault-ui.mjs` 与它共用 `lib/` |
 | `lib/store.mjs` · `lib/input-table.mjs` | 唯一碰盘的存取层（两库路径、原子写、权限收紧、`TOKEN_SHAPED`）＋ 录入表模板与宽松解析器 |
-| `tests/login-test.html` | **自测靶页**：不联网的假登录页（账号框/密码框/提交/结果区），给 `autologin` 做端到端回归 |
-| `shots/` | 截图输出目录（`OUT_DIR`）；编号按进程内序，重启后从 `mcp-001` 重新计 |
+| `tests/` | `smoke-browse.mjs`（managed/cdp）· `ext-e2e.mjs`（真扩展 + 临时 Edge）· `schema-check.mjs`（用 dsh 自己的尺子量 schema）· `login-test.html`（不联网的假登录页） |
+| `shots/` | 截图输出（时间戳 + 序号，重启不覆盖） |
 
 ## 登录与凭据（v1.1，2026-09-18）
 

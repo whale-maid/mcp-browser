@@ -125,3 +125,28 @@ node mcp-browser\vault.mjs rm _selftest
 - CLI 半身已在**影子库**离线验过（`DSH_SECRETS_FILE` 指向临时目录）：`path` / `set` / `list` / `show`（密码打码）/ `rm` 全通，落盘权限 0600 + `icacls` 断继承只授当前用户。
 - 加真站点仍不需要改代码：`vault.mjs set <key>` 写 `login_url` + 选择器即可。
 - **录入表（2026-09-24 增，已自测）**：`vault.mjs template` 在库旁写出 `sites.input.ini`（示例全为注释态，直接 import 会被拦下），主人填好后 `vault.mjs import <表> [--dry-run] [--keep]` 并库；成功默认删表（账密只留库一份）。解析规则：`[key]` 起块、`字段 = 值`、整行 `#`/`;` 为注释且**不截断值内的 `#`/`=`**、空值不覆盖已有字段、未知字段只告警。已验：两站点并库、mode/选择器正确、密码含 `#`/`=` 原样落盘、dry-run 不写、未改模板被安全拒绝。
+
+
+---
+
+## 2026-10-20 结构变更：三后端 + 高层工具
+
+**为什么要改**：旧结构只有一台 Playwright 拉起的 Edge，工具全是碎零件（browse / eval_js / screenshot），
+调用方要自己 read_image、自己算坐标、自己再截一次确认。参考书（`docs/discussions/2026-10-20-browse-and-bodies.md`）
+定的方向是 **在现有实现上加高层工具、不另起一套**（`_archive/browse-gate` 是反面教材：另起了一套被否）。
+
+**现在**：
+
+- 服务器 `browser-mcp.mjs` 里只有「后端适配 + 工具表」；页面逻辑在 `lib/pagesnap.mjs`。
+- 后端三选一，同一套工具：`managed`（Playwright 持久 context）/ `cdp`（connectOverCDP 到一台**正常 Edge**，
+  自带独立 profile `~/.dsh/browse-profile`）/ `ext`（扩展 + 本机中继 :9334，走 `chrome.debugger`）。
+- **页面口径只有一份**：`pageSnapshot` / `pageAct` 是自包含函数，`fn.toString()` 拼成表达式，
+  一边走 Playwright 的 `page.evaluate(string)`、一边走 CDP 的 `Runtime.evaluate` ⇒ 三个后端不会漂。
+- 图片回执：工具返回 MCP `image` 块（base64）+ 一段 JSON 文本。dsh 的 MCP 客户端会把 image 块存成
+  attachment（模型 Image 能力不足时自动降级成一行说明）——所以我们同时给路径，两条路都能用。
+- 抽帧用 `sharp`（pnpm store 0.35.3）拼联系表，不再靠「开一个页面渲染 HTML 再截图」。
+- 一起逛用文件（`.data/focus.json` 等）而不是进程内状态：本体与分身是两个进程，文件是唯一两边都够得着的公共面。
+- schema 约束（血例预备）：dsh 的 MCP 客户端只认 `type/oneOf/properties/required/additionalProperties/items/enum/const`，
+  **`type` 不能写成数组**。`tests/schema-check.mjs` 用 dsh 自己的 `assertSupportedJsonSchema` 提前量。
+
+**回滚**：`git revert` 这个提交即可；旧工具名与行为全部保留，所以回滚不影响调用方。

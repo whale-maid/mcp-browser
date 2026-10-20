@@ -1,5 +1,6 @@
 # 运行产物
 shots/
+.data/            # 一起逛的焦点 / 抽帧缓存的雪碧图（本机状态，不入库）
 node_modules/
 *.log
 

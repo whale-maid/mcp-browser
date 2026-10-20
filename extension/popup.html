@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>鲸娘的上网手</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body { margin: 0; padding: 12px 14px 14px; width: 340px; font: 13px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; }
+      h1 { font-size: 14px; margin: 0 0 8px; display: flex; align-items: center; gap: 6px; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; display: inline-block; }
+      .dot.on { background: #22c55e; }
+      .dot.off { background: #ef4444; }
+      .row { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+      button { font: inherit; padding: 5px 10px; border-radius: 8px; border: 1px solid #cbd5e1; background: #f8fafc; color: #0f172a; cursor: pointer; }
+      button:hover { background: #eef2f7; }
+      button.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+      button.primary:hover { background: #1d4ed8; }
+      ul { list-style: none; padding: 0; margin: 6px 0 0; }
+      li { padding: 6px 8px; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 6px; }
+      li .t { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      li .u { color: #64748b; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .muted { color: #64748b; font-size: 11px; }
+      .err { color: #b91c1c; font-size: 11px; word-break: break-all; }
+      input[type="number"] { width: 76px; font: inherit; padding: 3px 6px; }
+    </style>
+  </head>
+  <body>
+    <h1><span id="dot" class="dot"></span>鲸娘的上网手</h1>
+    <div id="status" class="muted">读状态…</div>
+
+    <div class="row">
+      <label class="muted">中继端口</label>
+      <input id="port" type="number" value="9334" />
+      <button id="pair" class="primary">配对并连接</button>
+    </div>
+
+    <div class="row">
+      <button id="add">把这个标签页交给她</button>
+    </div>
+    <div id="tabs"></div>
+    <div id="err" class="err"></div>
+    <p class="muted">
+      只走 chrome.debugger：不读 cookie、不读密码；关掉这个扩展 / 取消授权就彻底断开。
+      调试横幅（“正在调试此浏览器”）是 Chrome 自己的提示，属正常。
+    </p>
+    <script src="popup.js"></script>
+  </body>
+</html>
