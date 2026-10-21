@@ -88,7 +88,7 @@ L0 第0条链接的标题 → /some/path/0?utm_source=test
 ## 6. 自测（都在沙箱里跑得了；真浏览器那条留给重启后）
 
 ```powershell
-node tests\receipt-test.mjs     # 53 项：回执截断/落盘/json/挑战页/工具面/legacy 开关/schema
+node tests\receipt-test.mjs     # 56 项：回执截断/落盘/json/挑战页/工具面/legacy 开关/schema
 node tests\dom-check.mjs        # 35 项：happy-dom 里跑 pageSnapshot/pageAct/pageProbe/pageDismiss
 node tests\schema-check.mjs     # dsh 自己的 schema 尺子（浏览器这半改成 import，不用 spawn）
 node lane-core\tools\tool-face-shadow.mjs   # 15 项：她的工具面声明 vs 硬编码基准，差异 0

@@ -438,6 +438,7 @@ async function backend() {
 const NAV_ERR = /Execution context was destroyed|Cannot find context|Target closed|navigating|detached|Inspected target navigated|Session closed/i;
 
 function siteOf(url) {
+  if (/^file:/i.test(String(url))) return '本地文件';
   const hints = [
     ['bilibili.com', 'B站'],
     ['zhihu.com', '知乎'],

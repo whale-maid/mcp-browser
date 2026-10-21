@@ -144,11 +144,26 @@ function makeSnap(over = {}) {
   ok(r2.includes('selector 没命中'), 'selector 没命中会说清楚');
 }
 
-// ⑥ 正文很少的提示
+// ⑥ 正文很少的提示：真页面才报；登录页/本地文件本来就字少，不报
 {
   const tiny = makeSnap({ text: '加载中', textTotal: 3, truncated: false });
   const r = receipt.receiptOf(receipt.viewOf(tiny, { save: false }));
   ok(r.includes('正文很少'), '正文很少时提示可能没加载/需登录');
+
+  const loginForm = makeSnap({
+    url: 'https://github.com/login',
+    site: 'GitHub',
+    loggedIn: false,
+    text: 'Sign in',
+    textTotal: 7,
+    inputs: [{ i: 0, tag: 'input', type: 'password', placeholder: 'Password', name: 'password', filled: false }],
+  });
+  ok(!receipt.receiptOf(receipt.viewOf(loginForm, { save: false })).includes('正文很少'), '登录页字少不报警（表单本来没正文）');
+
+  const local = makeSnap({ url: 'file:///D:/x/login-test.html', site: '本地文件', text: 'hi', textTotal: 2 });
+  const rl = receipt.receiptOf(receipt.viewOf(local, { save: false }));
+  ok(!rl.includes('正文很少'), '本地文件字少不报警');
+  ok(rl.split('\n')[1].startsWith('本地文件 · '), '站名在统计行开头（不留前导分隔符）', rl.split('\n')[1]);
 }
 
 // ⑦ 工具面：22 件、旧六件下线、程序接口还在
