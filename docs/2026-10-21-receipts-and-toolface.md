@@ -54,6 +54,10 @@ L0 第0条链接的标题 → /some/path/0?utm_source=test
 
 同源链接只给路径（不带 origin），这是"链接行"里最省的一刀。
 
+**追加（她试完第一版回的话）**：「侧栏那些导航条目还在占位置，可以考虑默认丢掉首页 / 番剧 / 直播这类常驻菜单。」
+⇒ 采纳：`pageSnapshot` 先收候选链接（最多 100），把 header/nav/footer/sidebar 里的「站点外框」链接**排到最后**，
+再按这个顺序打 L 序号 —— `L0` 起就是正文里的链接，序号仍是这次 read 稳定的，`browse_act` 照样点得中。
+
 ## 3. 登录这一路（`browse_login`）
 
 按顺序做，每一步都记进回执的 `steps`：
@@ -89,7 +93,7 @@ L0 第0条链接的标题 → /some/path/0?utm_source=test
 
 ```powershell
 node tests\receipt-test.mjs     # 56 项：回执截断/落盘/json/挑战页/工具面/legacy 开关/schema
-node tests\dom-check.mjs        # 35 项：happy-dom 里跑 pageSnapshot/pageAct/pageProbe/pageDismiss
+node tests\dom-check.mjs        # 37 项：happy-dom 里跑 pageSnapshot/pageAct/pageProbe/pageDismiss
 node tests\schema-check.mjs     # dsh 自己的 schema 尺子（浏览器这半改成 import，不用 spawn）
 node lane-core\tools\tool-face-shadow.mjs   # 15 项：她的工具面声明 vs 硬编码基准，差异 0
 node tests\smoke-browse.mjs     # 真浏览器（要主人控制台）：managed/cdp 全链路

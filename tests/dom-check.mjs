@@ -136,6 +136,8 @@ const SPEC = { maxChars: 40000, linkLimit: 80, btnLimit: 40 };
   ok(s.inputs.length === 2 && s.inputs[0].tag === 'input' && s.inputs[1].type === 'password', '读到两个输入框（含 password 类型）', JSON.stringify(s.inputs.map((i) => i.type)));
   ok(s.marks.links >= 5, 'marks.links 记录"标了多少个"（不是列了多少）', String(s.marks.links));
   ok(s.nodeFound === undefined, '没给 selector 时不报 nodeFound');
+  ok(s.links[0].text === '链接A', '内容链接排在站点导航前面', s.links.map((l) => l.text).join(','));
+  ok(s.links.some((l) => l.text === '首页'), '导航链接仍在列表里（只是排后面）');
 }
 
 // ② 区域模式：只读一块，序号仍是全页的
