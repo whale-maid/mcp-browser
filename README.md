@@ -12,14 +12,34 @@
 | 工具 | 干什么 |
 |---|---|
 | `browse_open {url, backend?}` | 打开并直接回执：标题 / 正文 / **带序号的链接（L0…）与按钮（B0…）** / 视频状态 / 登录态 / 有没有人机校验 |
-| `browse_read {}` | 读当前页（序号是"这次 read 的"；页面一导航就重读） |
-| `browse_act {action, target, value}` | 点 / 填 / 按键 / 滚 / 悬停 / 视频控制 / 跳转 / 后退——**动作完自动回一份新摘要** |
+| `browse_read {}` | 读当前页（序号是"这次 read 的"；页面一导航就重读）；`selector` 只读某一块 |
+| `browse_act {action, target, value}` | 点 / 填 / 按键 / 滚 / 悬停 / 视频控制 / 跳转 / 后退——**动作完自动回一份新回执** |
 | `browse_see {}` | 截图**直接给图**（不用再 read_image），附一句说明 |
 | `browse_frames {input}` | 一集压成 9 帧总览图（B 站走官方缩略图，纯 HTTP、几百毫秒） |
 
 再加「一起逛」三条：`browse_focus`（我现在看这儿）· `browse_wait`（等人，最长 10 分钟）· `browse_say`（留句话）。
 状态：`browse_session`（三个后端各能不能用）· `browse_service`（收/起中继、关鲸娘那台 Edge）·
-`browse_set_backend`（切后端）。旧的 `browse` / `eval_js` / `screenshot` / `click_text` … **全部保留**，只当兜底。
+`browse_set_backend`（切后端）。
+
+## ⭐ 2026-10-21：回执瘦身 + 工具面 29 → 22
+
+分身在我们那条 QQ 车道上实测后写了反馈（`qq-bridge/lane-home/outbox/2026-10-21-mcp-browser反馈.md`），
+核心是「能干活，但每看一页付的代价太大」。这一轮按她的反馈改了三件事（设计/数字见
+[`docs/2026-10-21-receipts-and-toolface.md`](docs/2026-10-21-receipts-and-toolface.md)）：
+
+1. **默认回「文本回执」，不再回整页 JSON**：标题/URL 一行 + 统计一行 + 正文 **800 字** + **10 链接** +
+   **8 按钮**（`json:true` 要结构化，`full:true` 要大份）。同样一页，回执从 11,164 字降到 **1,686 字**。
+   被截断时**整份快照落 `.data/snaps/`**，回执里给工作区相对路径——要读全文用 `read` 看那个文件就行。
+2. **工具面 29 → 22**：`click` / `click_text` / `fill_field` / `fill_and_submit` / `press_key` / `screenshot` /
+   `autologin` 下线（全被新工具覆盖；`DSH_BROWSER_LEGACY=1` 可临时找回）。老名字被调用会回一句「已下线，改用 X」。
+3. **登录流程重写**：协议弹窗自动识别、首页上的「登录」入口会自己点、填完回读校验；
+   选择器对不上时直接报「差哪一只 + 双击 vault.cmd 怎么改」，不再是一句超时。
+
+**不给她单独做分支版本**：一份代码、两边共用；真正的差异只有环境（各自的 browser profile、各自的截图目录，
+后者用 `DSH_BROWSER_SHOTS` 指定，她的落在 `lane-home/media/browser-shots`）。
+
+`browse` / `get_text` 两个旧名字**保留**（换成新实现的 JSON 薄别名），因为 bili-lens 的面板在用它们；
+`eval_js` / `click_at` / `dl` / `http_get` / `set_headful` / `set_window` / `clear_profile` 也保留——它们是兜底。
 
 ## 三个后端（同一套工具，换的是连哪台浏览器）
 
@@ -44,10 +64,10 @@
 | `ext-relay.mjs` | 本机中继（:9334）：WS 收扩展、HTTP 收命令；`/handoff` 是一键授权页 |
 | `extension/` | 浏览器扩展（MV3，把 chrome.debugger 转发给中继）；**装法见它的 README** |
 | `vault.cmd` → `vault-ui.mjs` | ⭐ **双击入口（2026-10-20 改成简易 TUI）**：键盘驱动的全屏凭据台 —— 两个库一张台子上管（站点登录 / 令牌），增删改查、导入录入表、生成模板、开库文件夹。`.cmd` 纯 ASCII 只做包装（`chcp 65001` ＋ 调 node） |
-| `vault.mjs` | 本地凭据库 CLI（给 `autologin` 用的站点账密，密码不进对话）；`vault-ui.mjs` 与它共用 `lib/` |
+| `vault.mjs` | 本地凭据库 CLI（给 `browse_login` 用的站点账密，密码不进对话）；`vault-ui.mjs` 与它共用 `lib/` |
 | `lib/store.mjs` · `lib/input-table.mjs` | 唯一碰盘的存取层（两库路径、原子写、权限收紧、`TOKEN_SHAPED`）＋ 录入表模板与宽松解析器 |
-| `tests/` | `smoke-browse.mjs`（managed/cdp）· `ext-e2e.mjs`（真扩展 + 临时 Edge）· `schema-check.mjs`（用 dsh 自己的尺子量 schema）· `login-test.html`（不联网的假登录页） |
-| `shots/` | 截图输出（时间戳 + 序号，重启不覆盖） |
+| `tests/` | `receipt-test.mjs` / `dom-check.mjs` / `schema-check.mjs`（沙箱里跑得动）· `smoke-browse.mjs`（managed/cdp）· `ext-e2e.mjs`（真扩展 + 临时 Edge）· `cdp-e2e.mjs`（本地靶页全链路）· `login-test.html`（不联网的假登录页） |
+| `shots/` | 截图输出（时间戳 + 序号，重启不覆盖；`DSH_BROWSER_SHOTS` 可改） |
 
 ## 登录与凭据（v1.1，2026-09-18）
 
@@ -92,20 +112,21 @@ agent 侧两个工具：
 | 工具 | 作用 |
 |---|---|
 | `login_sites` | 列出库里已配置站点，只报「有没有账号/密码/选择器」，**不返回账密** |
-| `autologin` | `{site, code?, submit?}`：打开登录页 → 按选择器填表 → 提交；账密由服务器自己读自己填 |
+| `browse_login` | `{site, code?, submit?, see?, json?}`：打开登录页 → 清协议弹窗/点「登录」入口 → 按选择器填表 → 回读校验 → 提交；账密由服务器自己读自己填，缺选择器时直接报「差哪一只 + 怎么改」 |
 
-`mode` 两种：`password`（填账号+密码）、`phone`（填手机号 → 点 `send_code` 取码 → 用 `autologin({site, code})` 补验证码）。
-扫码登录的站点没有 `autologin` 可用，靠持久化 profile 扫一次即可。
+`mode` 两种：`password`（填账号+密码）、`phone`（填手机号 → 点 `send_code` 取码 → 用 `browse_login({site, code})` 补验证码）。
+扫码登录的站点没有 `browse_login` 可用，靠持久化 profile 扫一次即可。
+（旧名 `autologin` 已下线，`DSH_BROWSER_LEGACY=1` 可临时找回。）
 
 #### 两类凭据别混（2026-10-20 拆开）
 
 | 库 | 放什么 | 谁写 | 谁读 |
 |---|---|---|---|
-| `~/.dsh/secrets/sites.json` | **站点登录**：账号 + 密码 + 填写选择器（能喂给 `autologin` 的） | 主人用 `vault.mjs` / 录入表 | `login_sites` · `autologin` |
+| `~/.dsh/secrets/sites.json` | **站点登录**：账号 + 密码 + 填写选择器（能喂给 `browse_login` 的） | 主人用 `vault.mjs` / 录入表 | `login_sites` · `browse_login` |
 | `~/.dsh/secrets/tokens.json` | **API / 上传令牌**：GitHub PAT、`sk-…` 这类 | `node tools/token-set.mjs set <key>` | `tools/vault-get.mjs`（git 的 `GIT_ASKPASS`）· `tools/gh-create-repo.mjs` · `tools/gh-api-probe.mjs` |
 
 血例：2026-10-20 之前两串 GitHub 上传令牌被写进了登录库的**密码位**（还带着 `#login_field` / `#password` 选择器），
-于是 `login_sites` 把它们当"GitHub 登录密码"列出来，`autologin github` 会把 token 往登录表单里填。
+于是 `login_sites` 把它们当「GitHub 登录密码」列出来，`browse_login github` 会把 token 往登录表单里填。
 现已**机器拦**：`vault.mjs set` / `import` 见到令牌样子的值（`ghp_` / `github_pat_` / `sk-` / `glpat-` / `xox?-` / `AKIA…`）
 直接**拒绝写入**并指向 `token-set.mjs`。两个库互不复制、也不互相回落 —— 一个键在哪个库，取决于它是哪一类。
 
@@ -139,7 +160,7 @@ node mcp-browser/vault.mjs set _selftest --label 自测靶页 \
   --user demo --pass demo123 \
   --sel-user "#username" --sel-pass "#password" --sel-submit "#submit-btn"
 
-# 2) 调工具 autologin { "site": "_selftest" }
+# 2) 调工具 browse_login { "site": "_selftest" }
 # 3) 清理
 node mcp-browser/vault.mjs rm _selftest
 ```
@@ -161,10 +182,10 @@ CLI 半身另有影子库离线验法：把 `DSH_SECRETS_FILE` 指到临时目�
 
 | 工具 | 走谁的网络栈 | 受限情况 |
 |---|---|---|
-| `browse` / `screenshot` / `get_text` / `eval_js` / `click*` / `fill_and_submit` / `autologin` | **Chromium（系统 Edge）** | 走宿主正常网络 → **能打开 `github.com`**（`raw.githubusercontent.com` 仍被 hosts 挡） |
+| `browse_open` / `browse_read` / `browse_act` / `browse_see` / `browse_login` / `eval_js`（旧名 `browse` / `get_text` 仍在） | **Chromium（系统 Edge）** | 走宿主正常网络 → **能打开 `github.com`**（`raw.githubusercontent.com` 仍被 hosts 挡） |
 | `dl` / `http_get` | **Node（= dsh 进程）** | 与 dsh 同级受限 → **被 hosts 挡死**（GitHub 报 `fetch failed`），尽管名字看着像浏览器 |
 
-要下载 GitHub 上的文件，别用 `dl`：改用 Chromium 侧 `browse` 打开 **jsDelivr CDN** 地址
+要下载 GitHub 上的文件，别用 `dl`：改用 Chromium 侧 `browse_open` 打开 **jsDelivr CDN** 地址
 （`https://cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path>`），或用宿主页 `../tools/fetch-file.html?u=<CDN 地址>` 把文本取出来。
 完整结论与排查命令见 `../tools/AGENTS.md` 第七节「网络通道与 GitHub 取用」。
 

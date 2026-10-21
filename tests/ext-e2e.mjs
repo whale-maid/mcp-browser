@@ -143,7 +143,7 @@ try {
     // 4) 让 MCP 从 ext 后端走一遍高层动作
     mcp = startMcp(ENTRY);
     await mcp.init();
-    const opened = await mcp.tool('browse_open', { url: 'https://www.bilibili.com/', backend: 'ext' }, 120000);
+    const opened = await mcp.tool('browse_open', { url: 'https://www.bilibili.com/', backend: 'ext', json: true }, 120000);
     if (opened.isError) {
       ok(false, 'ext 后端 browse_open 失败', opened.text.slice(0, 300));
     } else {
@@ -151,13 +151,13 @@ try {
       ok(/bilibili\.com/.test(p.url || ''), 'ext 后端打开了真浏览器里的页面', String(p.url).slice(0, 70));
       ok(typeof p.digest === 'string', 'ext 后端能读页面（摘要）', p.digest?.split('\n')[1]?.slice(0, 70));
 
-      const read = await mcp.tool('browse_read', { maxChars: 800, links: 10 }, 60000);
+      const read = await mcp.tool('browse_read', { maxChars: 800, links: 10, json: true }, 60000);
       ok(!read.isError && (read.json?.links || []).length > 0, 'ext 后端能读带序号的链接', `${read.json?.links?.length} 条`);
 
       const see = await mcp.tool('browse_see', {}, 60000);
       ok(!see.isError && see.images.length === 1, 'ext 后端能截图（真浏览器截的）', `${((see.json?.bytes || 0) / 1024).toFixed(0)} KB`);
 
-      const act = await mcp.tool('browse_act', { action: 'scroll', value: 400 }, 60000);
+      const act = await mcp.tool('browse_act', { action: 'scroll', value: 400, json: true }, 60000);
       ok(!act.isError && act.json?.did === 'scroll', 'ext 后端能滚动');
 
       const key = await mcp.tool('browse_act', { action: 'key', value: 'Escape' }, 60000);

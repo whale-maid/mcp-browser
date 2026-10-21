@@ -30,29 +30,37 @@ try {
   ok(names.includes('browse_open') && names.includes('browse_read') && names.includes('browse_act'), 'tools/list 里有高层工具', names.slice(0, 6).join(','));
   ok(names.includes('browse_see') && names.includes('browse_frames'), 'tools/list 里有 see / frames');
   ok(names.includes('browse_focus') && names.includes('browse_wait'), 'tools/list 里有一起逛（focus / wait）');
-  ok(names.includes('browse') && names.includes('eval_js'), '旧工具仍保留（向后兼容）');
+  ok(names.includes('browse') && names.includes('eval_js'), '程序接口 browse / 兜底 eval_js 保留');
+  ok(!names.includes('screenshot') && !names.includes('click_text'), '旧六件已下线（不占注入）', `${names.length} 件`);
 
-  // ① open
-  const opened = await mcp.tool('browse_open', { url: TARGET });
+  // ① open：默认回文本回执（省上下文），json:true 才回结构化
+  const openedText = await mcp.tool('browse_open', { url: TARGET });
+  ok(!openedText.isError && openedText.json === null, 'browse_open 默认回文本回执（不是 JSON）', String(openedText.text || '').split('\n')[0]?.slice(0, 70));
+  ok((openedText.text || '').length < 8000, '默认回执有上限（不整页搬回来）', `${(openedText.text || '').length} 字`);
+
+  const opened = await mcp.tool('browse_open', { url: TARGET, json: true });
   ok(!opened.isError, 'browse_open 成功', opened.isError ? opened.text.slice(0, 200) : opened.json?.page?.title);
   const page = opened.json?.page || {};
   ok(!!page.url, 'open 回执里有 url', String(page.url).slice(0, 90));
   ok(typeof page.digest === 'string' && page.digest.length > 10, 'open 回执里有 digest', page.digest?.split('\n')[1]);
-  ok(Array.isArray(page.links) && page.links.length > 0, 'open 回执里有带序号的链接', `${page.links?.length || 0}/${page.linksTotal || 0}`);
+  ok(Array.isArray(page.links) && page.links.length > 0, 'open 回执里有带序号的链接', `${page.links?.length || 0}/${page.linksAvail || 0}`);
   ok(typeof page.text === 'string' && page.text.length > 0, 'open 回执里有正文', `${page.textTotal} 字`);
+  ok(page.links.length <= 10 && (page.text || '').length <= 800, '默认上限：10 链接 / 800 字', `${page.links?.length} / ${page.text?.length}`);
 
   // ② read
-  const read = await mcp.tool('browse_read', { maxChars: 1200, links: 12, buttons: 10 });
+  const read = await mcp.tool('browse_read', { maxChars: 1200, links: 12, buttons: 10, json: true });
   const r2 = read.json || {};
   ok(!read.isError && Array.isArray(r2.buttons), 'browse_read 成功', `${r2.links?.length} 链接 / ${r2.buttons?.length} 按钮`);
 
-  // ③ act：按序号点一个链接（点完必须回新摘要）
+  // ③ act：按序号点一个链接（点完必须回新回执）
   if (Array.isArray(r2.links) && r2.links.length > 0) {
     const target = r2.links.find((l) => !/^(javascript|#)/i.test(l.href || '')) || r2.links[0];
-    const act = await mcp.tool('browse_act', { action: 'click', target: 'L' + target.i }, 120000);
+    const act = await mcp.tool('browse_act', { action: 'click', target: 'L' + target.i, json: true }, 120000);
     const a = act.json || {};
-    ok(!act.isError, `browse_act click L${target.i} 成功`, act.isError ? act.text.slice(0, 200) : a.page?.util || a.page?.url);
-    ok(!!a.page && typeof a.page.digest === 'string', 'act 自动回了新摘要（不用再补 read）', a.page?.digest?.split('\n')[0]?.slice(0, 60));
+    ok(!act.isError, `browse_act click L${target.i} 成功`, act.isError ? act.text.slice(0, 200) : a.page?.url);
+    ok(!!a.page && typeof a.page.digest === 'string', 'act 自动回了新回执（不用再补 read）', a.page?.digest?.split('\n')[0]?.slice(0, 60));
+    const actText = await mcp.tool('browse_act', { action: 'scroll', value: 300 }, 60000);
+    ok(!actText.isError && actText.json === null && /^scroll/m.test(actText.text || ''), 'act 默认回文本回执（首行是动作）', String(actText.text || '').split('\n')[0]?.slice(0, 60));
   } else {
     ok(false, 'browse_act：页面上没拿到可点的链接');
   }

@@ -28,7 +28,8 @@ import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 
 import { DATA, EDGE, HOME, loadPw, now, shotPath, sleep, exprOf } from './lib/util.mjs';
-import { pageSnapshot, pageAct } from './lib/pagesnap.mjs';
+import { pageSnapshot, pageAct, pageProbe, pageDismiss } from './lib/pagesnap.mjs';
+import { viewOf, receiptOf, jsonOf, renderView, saveSnapshot } from './lib/receipt.mjs';
 import { framesFromPage, framesFromSprite } from './lib/frames.mjs';
 import { broadcastFocus, readFocus, readNotes, sayNote, waitFocus } from './lib/focus.mjs';
 
@@ -454,12 +455,16 @@ function siteOf(url) {
   }
 }
 
-/** 页面快照（read 的全部内容）。导航中会重试三次。 */
+/**
+ * 页面快照：**一次拿全**（正文到 40k、链接 80、按钮 40、输入框 12），
+ * 给模型看多少由 `lib/receipt.mjs` 裁 —— 这样"落盘的整份"和"回执的头一段"是同一份数据，
+ * 不用为了拿全文再读一次页面。导航中会重试三次。
+ */
 async function readPage(b, opts = {}) {
   const spec = {
-    maxChars: Math.max(200, Math.min(40000, Number(opts.maxChars) || 2500)),
-    linkLimit: Math.max(0, Math.min(80, Number.isFinite(Number(opts.linkLimit)) ? Number(opts.linkLimit) : 40)),
-    btnLimit: Math.max(0, Math.min(40, Number.isFinite(Number(opts.btnLimit)) ? Number(opts.btnLimit) : 20)),
+    maxChars: 40000,
+    linkLimit: 80,
+    btnLimit: 40,
     selector: opts.selector || null,
   };
   const expr = exprOf(pageSnapshot, spec);
@@ -475,7 +480,7 @@ async function readPage(b, opts = {}) {
     }
   }
   if (!data) throw new Error('页面一直在跳，读了三次都没拿到快照：' + ((lastError && lastError.message) || ''));
-  const snap = {
+  return {
     backend: b.name,
     url: data.url,
     title: data.title,
@@ -495,23 +500,38 @@ async function readPage(b, opts = {}) {
     loggedIn: data.loggedIn,
     scroll: data.scroll,
     selection: data.selection,
+    marks: data.marks,
+    nodeFound: data.nodeFound,
   };
-  snap.digest = digestLine(snap);
-  return snap;
 }
 
-function digestLine(s) {
-  const bits = [];
-  if (s.site) bits.push(s.site);
-  if (s.loggedIn) bits.push('已登录');
-  if (s.challenge) bits.push('⚠ 有人机校验（要主人点）');
-  bits.push(`正文 ${s.textTotal} 字${s.truncated ? '（截断）' : ''} · 链接 ${s.links.length}/${s.linksTotal} · 按钮 ${s.buttons.length}`);
-  if (s.video) bits.push(`视频 ${s.video.t}s/${s.video.dur}s${s.video.paused ? ' 暂停' : ' 播放中'}`);
-  return `${s.title || '(无标题)'} — ${s.url}\n${bits.join(' · ')}`;
+/** 回执参数的统一收口（三个高层工具共用一套名字）。 */
+function receiptOpts(args = {}) {
+  return {
+    json: args.json === true,
+    full: args.full === true,
+    maxChars: args.maxChars,
+    links: args.links,
+    buttons: args.buttons,
+  };
 }
 
-/** 在页面上做一个动作，并（默认）回一份新摘要。 */
-async function actPage(b, arg, { receipt = true, readOpts = {} } = {}) {
+/** 回执 + 顺手把"我现在看这儿"广播出去（只发精简字段，不把整页塞进焦点文件）。 */
+function renderAndShare(snap, args, note) {
+  const { view, out } = renderView(snap, receiptOpts(args));
+  broadcastFocus({ who: 'body', snap: view, note });
+  return out;
+}
+
+/** 动作回执的头一行（不回显 fill 的内容：那可能是密码）。 */
+function actLine(did, action, target) {
+  const bits = [did || action];
+  if (target) bits.push(String(target));
+  return bits.join(' ');
+}
+
+/** 在页面上做一个动作；真鼠标那条在这里收口。返回 { did, box, text }，页面由调用方再读。 */
+async function actPage(b, arg) {
   const out = await b.eval(exprOf(pageAct, arg));
   let did = out.did || '';
   if (out.needRealClick && out.box) {
@@ -519,21 +539,12 @@ async function actPage(b, arg, { receipt = true, readOpts = {} } = {}) {
     did = 'real-click';
   }
   if (out.error && !out.ok) {
-    // 序号失效是很常见的：给一句能自救的话
     const hint = /序号/.test(out.error) ? '（重新 browse_read 一次，序号会重排）' : '';
     throw new Error(out.error + hint);
   }
-  const navigated = /navigate|click/i.test(did) || arg.action === 'goto' || arg.action === 'back' || arg.action === 'reload';
+  const navigated = /navigate|click/i.test(did) || ['goto', 'back', 'reload'].includes(String(arg.action || ''));
   await sleepMs(navigated ? 1600 : 500);
-  const res = { ok: true, backend: b.name, did, action: arg.action, target: arg.target, box: out.box || null };
-  if (receipt) {
-    try {
-      res.page = await readPage(b, readOpts);
-    } catch (e) {
-      res.pageError = String((e && e.message) || e);
-    }
-  }
-  return res;
+  return { did, box: out.box || null, text: out.text || '', scrollY: out.scrollY };
 }
 
 /** 把一张图变成 MCP 的 image 块（模型收得了就给图，收不了框架会降级成一行说明）。 */
@@ -617,23 +628,53 @@ function publicSite(key, s) {
   };
 }
 
+/** 登录前探一眼：登录框在不在、要不要先点「登录」、有没有挡路的校验。 */
+function probeLogin(b, selectors) {
+  return b.eval(exprOf(pageProbe, { selectors, findLoginEntry: true }));
+}
+
+/**
+ * 登录卡住时的一句话诊断（不出账密）。
+ * 前半句说「差哪一只」，后半句说「怎么改」——这是 2026-10-21 分身反馈里那条
+ * `locator.fill Timeout` 的解法：不再只报一句超时，而是告诉人登录页/选择器哪里不对。
+ */
+function loginDiag(site, rec, probe, missing, steps) {
+  const sel = rec.selectors || {};
+  const lines = [`登录没走通：${site} 的 ${missing.join('、')} 选择器在当前页没找到。`];
+  lines.push(`当前页：${probe.url}${probe.title ? '（' + probe.title + '）' : ''}`);
+  lines.push('选择器：' + missing.map((k) => `${k}=${sel[k]}`).join(' · '));
+  if (probe.challenge) lines.push('当前页有人机校验：先请主人在可见窗口点完，再 browse_login。');
+  if (steps.length) lines.push('已经试过：' + steps.join(' → '));
+  lines.push('常见原因：库里的 login_url 指向首页/详情页（登录表单在 /login 或藏在弹层里），或站点改版换了选择器。');
+  lines.push('修法：双击 mcp-browser/vault.cmd 改这一站的「登录页 / 选择器」（改完不用重启 dsh），再 browse_login。');
+  return lines.join('\n');
+}
+
 // ─────────────────────────────────────────────────────────── 工具表
+
+/** 三条高层工具共用的回执参数：名字、默认、上限都只写这一处。 */
+const RECEIPT_PROPS = {
+  maxChars: { type: 'number', description: '正文最多多少字（默认 800；full 时 8000；上限 40000）' },
+  links: { type: 'number', description: '最多列几条链接（默认 10；full 时 40）' },
+  buttons: { type: 'number', description: '最多列几个按钮（默认 8；full 时 20）' },
+  full: { type: 'boolean', description: 'true = 大份（正文 8000 字、40 链接、20 按钮，附简介）' },
+  json: { type: 'boolean', description: 'true = 结构化 JSON（程序接口）；默认文本回执' },
+};
 
 const tools = {
   // ── 高层：读 / 动 / 看 / 抽帧 / 一起逛 ─────────────────────────────
 
   browse_open: {
     description:
-      '打开一个网址并直接回执（标题 / 正文 / 带序号的链接按钮 / 视频状态 / 是否已登录 / 是否有人机校验）。' +
-      'backend 不给就用当前后端（managed=共享 Edge，cdp=鲸娘自己的正常 Edge，ext=主人平常那台浏览器）。' +
-      '⭐ 上网优先用这一条和 browse_read / browse_act / browse_see；旧工具（browse / eval_js / screenshot）留给兜底。',
+      '打开网址并回执：标题 / URL / 正文 / 带序号的链接(L0)按钮(B0)输入框(I0) / 视频 / 登录态 / 人机校验。' +
+      '默认精简，被截断的整份快照落盘、只给路径。⭐ 上网先看这条；动作 browse_act，看图 browse_see。',
     inputSchema: {
       type: 'object',
       properties: {
         url: { type: 'string', description: '完整 URL（不带协议会自动补 https://）' },
         backend: { type: 'string', enum: ['managed', 'cdp', 'ext'], description: '临时切后端（默认用当前）' },
-        maxChars: { type: 'number', description: '正文最多多少字（默认 2500）' },
         sound: { type: 'boolean', description: 'true = 不清音（默认把页面里的 <video> 静音，免得音箱突然响）' },
+        ...RECEIPT_PROPS,
       },
       required: ['url'],
       additionalProperties: false,
@@ -645,41 +686,36 @@ const tools = {
       if (!args.sound) {
         await b.eval(`(() => { for (const v of document.querySelectorAll('video')) { try { v.muted = true } catch {} } return true })()`).catch(() => {});
       }
-      const snap = await readPage(b, { maxChars: args.maxChars });
-      const out = { ok: true, backend: b.name, ...nav, page: snap };
-      broadcastFocus({ who: 'body', snap, note: 'open' });
-      return { __mcpContent: [textBlock(out)] };
+      const snap = await readPage(b);
+      const out = renderAndShare(snap, args, 'open');
+      return { __mcpContent: [textBlock(args.json === true ? { ok: true, backend: b.name, ...nav, page: out } : out)] };
     },
   },
 
   browse_read: {
     description:
-      '读当前页面：标题 / URL / 正文 / **带序号的链接（L0、L1…）与按钮（B0…）/ 输入框（I0…）** / 视频状态 / 登录态 / 人机校验标志。' +
-      '序号是"这次 read 的序号"，交给 browse_act 用（target:"L3"）；页面一导航序号就作废，重读一次即可。',
+      '读当前页（不导航）：正文 / 带序号的链接按钮输入框 / 视频 / 登录态 / 人机校验。' +
+      'selector 只读某一块（列表也只剩那块里的）；序号是"这次读的"，页面一换就重读。',
     inputSchema: {
       type: 'object',
       properties: {
-        maxChars: { type: 'number', description: '正文最多多少字（默认 2500）' },
-        links: { type: 'number', description: '最多列几条链接（默认 40）' },
-        buttons: { type: 'number', description: '最多列几个按钮（默认 20）' },
-        selector: { type: 'string', description: '只读这个 CSS 选择器里面的正文（可选）' },
+        selector: { type: 'string', description: '只读这个 CSS 选择器那一块（可选）' },
+        ...RECEIPT_PROPS,
       },
       additionalProperties: false,
     },
     async run(args) {
       const b = await backend();
-      const snap = await readPage(b, { maxChars: args.maxChars, linkLimit: args.links, btnLimit: args.buttons, selector: args.selector });
-      broadcastFocus({ who: 'body', snap, note: 'read' });
-      return { __mcpContent: [textBlock(snap)] };
+      const snap = await readPage(b, { selector: args.selector });
+      const out = renderAndShare(snap, args, 'read');
+      return { __mcpContent: [textBlock(out)] };
     },
   },
 
   browse_act: {
     description:
-      '在页面上做一个动作，**并自动回一份新页面摘要**（不用再补一次 read）。' +
-      'action: click（target 给 L3 / B1 / I0 序号、text:按钮文字、css:选择器）/ fill（target + value）/ key（value="Enter"）/ ' +
-      'scroll（value=像素，正=下滚）/ hover / select / focus / video（value=play|pause|seek|mute|unmute，seek 配 at）/ goto（value=url）/ back / reload。' +
-      'real:true = 用真鼠标点（个别站点只吃 trusted 事件）。',
+      '在页面上做一个动作，并自动回一份新回执。各 action 要用哪个参数见 target / value 的说明；' +
+      'real:true = 真鼠标点（个别站只吃 trusted 事件）；receipt:false = 动作后不回页面（省上下文）。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -687,11 +723,12 @@ const tools = {
           type: 'string',
           enum: ['click', 'fill', 'key', 'scroll', 'hover', 'select', 'focus', 'video', 'goto', 'back', 'reload'],
         },
-        target: { type: 'string', description: 'click/fill/hover/select 的目标：L3、B1、I0、text:登录、css:.btn' },
-        value: { type: 'string', description: 'fill 的内容 / key 的键名 / scroll 的像素 / video 的动作 / goto 的网址' },
+        target: { type: 'string', description: 'click/fill/hover/select/focus 的目标：L3、B1、I0、text:登录、css:.btn' },
+        value: { type: 'string', description: 'fill 的内容 / key 的键名 / scroll 的像素（正=下滚）/ video 的动作 / goto 的网址' },
         at: { type: 'number', description: 'video seek 到第几秒' },
         real: { type: 'boolean', description: 'true = 真鼠标点击（trusted）' },
-        receipt: { type: 'boolean', description: '动作后是否回页面摘要（默认 true）' },
+        receipt: { type: 'boolean', description: '动作后是否回新页面（默认 true）' },
+        ...RECEIPT_PROPS,
       },
       required: ['action'],
       additionalProperties: false,
@@ -701,9 +738,9 @@ const tools = {
       const action = String(args.action || '');
       if (action === 'goto') {
         const nav = await b.navigate(String(args.value || ''));
-        const snap = await readPage(b, {});
-        broadcastFocus({ who: 'body', snap, note: 'goto' });
-        return { __mcpContent: [textBlock({ ok: true, backend: b.name, ...nav, page: snap })] };
+        const snap = await readPage(b);
+        const out = renderAndShare(snap, args, 'goto');
+        return { __mcpContent: [textBlock(args.json === true ? { ok: true, backend: b.name, ...nav, page: out } : out)] };
       }
       if (action === 'back' || action === 'reload') {
         if (b.name === 'ext') {
@@ -712,24 +749,37 @@ const tools = {
           await (action === 'back' ? b.page.goBack({ timeout: 20000 }).catch(() => {}) : b.page.reload({ timeout: 20000 }).catch(() => {}));
         }
         await sleepMs(1500);
-        const snap = await readPage(b, {});
-        return { __mcpContent: [textBlock({ ok: true, backend: b.name, did: action, page: snap })] };
+        const snap = await readPage(b);
+        const out = renderAndShare(snap, args, action);
+        return { __mcpContent: [textBlock(args.json === true ? { ok: true, backend: b.name, did: action, page: out } : `${action}\n${out}`)] };
       }
       if (action === 'key') {
         await b.keyPress(String(args.value || 'Enter'));
         await sleepMs(900);
-        const snap = await readPage(b, {});
-        return { __mcpContent: [textBlock({ ok: true, backend: b.name, did: 'key', key: args.value, page: snap })] };
+        const snap = await readPage(b);
+        const out = renderAndShare(snap, args, 'key');
+        return {
+          __mcpContent: [textBlock(args.json === true ? { ok: true, backend: b.name, did: 'key', key: args.value, page: out } : `key ${args.value || 'Enter'}\n${out}`)],
+        };
       }
-      const out = await actPage(b, {
+      const r = await actPage(b, {
         action,
         target: args.target,
         value: args.value,
         at: args.at,
         real: args.real === true,
-      }, { receipt: args.receipt !== false });
-      if (out.page) broadcastFocus({ who: 'body', snap: out.page, note: 'act:' + action });
-      return { __mcpContent: [textBlock(out)] };
+      });
+      if (args.receipt === false) {
+        return { __mcpContent: [textBlock(args.json === true ? { ok: true, backend: b.name, ...r } : actLine(r.did, action, args.target))] };
+      }
+      const snap = await readPage(b);
+      const out = renderAndShare(snap, args, 'act:' + action);
+      if (args.json === true) {
+        return {
+          __mcpContent: [textBlock({ ok: true, backend: b.name, did: r.did, action, target: args.target, box: r.box, page: out })],
+        };
+      }
+      return { __mcpContent: [textBlock(`${actLine(r.did, action, args.target)}\n${out}`)] };
     },
   },
 
@@ -770,9 +820,8 @@ const tools = {
 
   browse_frames: {
     description:
-      '把一集的画面压成一张总览图（9 帧联系表，直接给图）。' +
-      'B 站走官方进度条缩略图（纯 HTTP、几百毫秒、不用 ffmpeg）；其它站点在当前页 seek 抽帧（仅 managed / cdp）。' +
-      'input 给 BV/链接就抽那一集；不给就抽**当前页**（当前页得是 B 站视频或带 <video> 的页面）。',
+      '把一集的画面压成一张总览图（9 帧联系表，直接给图）。B 站走官方进度条缩略图（纯 HTTP，几百毫秒）；' +
+      '其它站点在当前页 seek 抽帧（仅 managed / cdp）。input 给 BV/链接就抽那一集，不给就抽当前页。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -850,8 +899,9 @@ const tools = {
     },
     async run(args) {
       const b = await backend();
-      const snap = await readPage(b, { maxChars: 600, linkLimit: 0, btnLimit: 0 });
-      const f = broadcastFocus({ who: args.who || 'body', snap, note: args.note || '' });
+      const snap = await readPage(b);
+      const view = viewOf(snap, { maxChars: 600, links: 0, buttons: 0, inputs: 0 });
+      const f = broadcastFocus({ who: args.who || 'body', snap: view, note: args.note || '' });
       return {
         ok: true,
         focus: f,
@@ -1021,168 +1071,172 @@ const tools = {
 
   browse_login: {
     description:
-      '用本地凭据库登录（在当前后端上）：打开登录页 → 按库里选择器填账号密码 → 提交。账密由进程自己读写，不出现在返回值/日志里。' +
-      '撞滑块/验证码就**停手**并回报页面状态——主人在那个可见窗口里点一下即可，不重试、不绕过。',
+      '用本地凭据库登录：打开 login_url → 关掉挡路的协议弹窗 → 没看到登录框就点页面上的「登录」入口 → 按选择器填账密 → 提交。' +
+      '账密由进程自己读写，不出现在返回值/日志里。缺选择器会明确报「差哪一只 + 怎么改」；' +
+      '撞滑块/验证码就停手并回报页面状态——主人在那个可见窗口里点一下即可，不重试、不绕过。',
     inputSchema: {
       type: 'object',
       properties: {
         site: { type: 'string', description: '凭据库里的站点 key（先用 login_sites 看）' },
         submit: { type: 'boolean', description: '是否点提交（默认 true）' },
         code: { type: 'string', description: '短信/邮箱验证码（仅 mode=phone 时需要）' },
+        see: { type: 'boolean', description: 'true = 顺带截一张登录页的图（撞校验时看得见长什么样）' },
+        json: { type: 'boolean', description: 'true = 结构化 JSON；默认回文本回执' },
       },
       required: ['site'],
       additionalProperties: false,
     },
     async run(args) {
+      const site = String(args.site || '');
       const v = readVault();
-      const s = v[args.site];
-      if (!s) throw new Error(`凭据库里没有站点 "${args.site}"；先调 login_sites 看已配置的 key`);
-      if (!s.login_url) throw new Error(`站点 "${args.site}" 缺 login_url`);
+      const s = v[site];
+      if (!s) throw new Error(`凭据库里没有站点 "${site}"；先调 login_sites 看已配置的 key`);
+      if (!s.login_url) throw new Error(`站点 "${site}" 缺 login_url：双击 mcp-browser/vault.cmd 补这一站`);
       const sel = s.selectors || {};
       const mode = s.mode || (sel.pass ? 'password' : 'phone');
+      const need = mode === 'password' ? ['user', 'pass'].filter((k) => sel[k]) : ['user'].filter((k) => sel[k]);
+      if (!need.length) throw new Error(`站点 "${site}" 库里没有填表选择器（user / pass）：双击 mcp-browser/vault.cmd 补上`);
+
+      const steps = [];
       const b = await backend();
       await b.navigate(s.login_url);
-      await sleepMs(2000);
+      await sleepMs(1500);
+      let p = await probeLogin(b, sel);
+      const seen = (k) => !!(p.fields[k] && p.fields[k].ok);
+
+      // ① 协议/遮罩弹窗（淘宝登录前那块「同意协议」会挡住登录框）
+      if (!need.some(seen) && !p.challenge) {
+        const dis = await b.eval(exprOf(pageDismiss, { except: sel.submit })).catch(() => null);
+        if (dis && dis.clicked) {
+          steps.push('关协议弹窗「' + dis.clicked + '」');
+          await sleepMs(900);
+          p = await probeLogin(b, sel);
+        }
+      }
+      // ② 首页 / 详情页：登录框藏在弹层里，先点页面上的「登录」
+      if (!need.some(seen) && p.loginEntry) {
+        await b.mouseClick(p.loginEntry.box.x, p.loginEntry.box.y);
+        steps.push('点「' + p.loginEntry.text + '」入口');
+        await sleepMs(1400);
+        p = await probeLogin(b, sel);
+      }
+      // ③ 懒加载弹层：再等最多 6 秒
+      if (!need.some(seen) && !p.challenge) {
+        for (let i = 0; i < 12; i++) {
+          await sleepMs(500);
+          p = await probeLogin(b, sel);
+          if (need.some(seen) || p.challenge) break;
+        }
+      }
+      const missing = need.filter((k) => !seen(k));
+      if (missing.length) throw new Error(loginDiag(site, s, p, missing, steps));
+
       const filled = [];
-      if (sel.user && s.username) {
-        await b.eval(exprOf(pageAct, { action: 'fill', target: 'css:' + sel.user, value: String(s.username) }));
-        filled.push('user');
-      }
-      if (mode === 'password' && sel.pass && s.password) {
-        await b.eval(exprOf(pageAct, { action: 'fill', target: 'css:' + sel.pass, value: String(s.password) }));
-        filled.push('pass');
-      }
+      const fillOne = async (key, value) => {
+        const r = await b.eval(exprOf(pageAct, { action: 'fill', target: 'css:' + sel[key], value: String(value) }));
+        if (!r || !r.ok) throw new Error(`填 ${key} 失败：${(r && r.error) || '页面没认这次输入'}（选择器 ${sel[key]}）`);
+        filled.push(key);
+      };
+      if (sel.user && s.username) await fillOne('user', s.username);
+      if (mode === 'password' && sel.pass && s.password) await fillOne('pass', s.password);
       if (mode === 'phone') {
-        if (sel.send_code && s.username && !args.code) {
-          await b.eval(exprOf(pageAct, { action: 'click', target: 'css:' + sel.send_code })).catch(() => {});
-          await sleepMs(1500);
-        }
-        if (args.code && sel.code) {
-          await b.eval(exprOf(pageAct, { action: 'fill', target: 'css:' + sel.code, value: String(args.code) }));
-          filled.push('code');
+        if (args.code && sel.code) await fillOne('code', args.code);
+        else if (sel.send_code && s.username) {
+          const r = await b.eval(exprOf(pageAct, { action: 'click', target: 'css:' + sel.send_code })).catch(() => null);
+          if (r && r.ok) {
+            steps.push('点发送验证码');
+            await sleepMs(1200);
+          }
         }
       }
+      // 填完要回读一次：有的站会重渲染表单，填进去了也会被清空
+      p = await probeLogin(b, sel);
+      const empty = filled.filter((k) => (p.fields[k]?.valueLen || 0) === 0);
+      if (empty.length) {
+        throw new Error(`填了 ${empty.join('、')} 但页面里还是空的（可能被遮罩挡住 / 页面重渲染），当前页：${p.url}`);
+      }
+
       let submitted = false;
-      if (args.submit !== false && sel.submit && mode === 'password') {
-        await b.eval(exprOf(pageAct, { action: 'click', target: 'css:' + sel.submit, real: true }));
+      const canSubmit = sel.submit && (mode === 'password' || (mode === 'phone' && args.code));
+      if (args.submit !== false && canSubmit) {
+        if (!seen('submit')) throw new Error(loginDiag(site, s, p, ['submit'], steps));
+        await actPage(b, { action: 'click', target: 'css:' + sel.submit, real: true });
         submitted = true;
-        await sleepMs(4000);
+        steps.push('点提交');
+        await sleepMs(2800);
       }
-      const snap = await readPage(b, { maxChars: 1200 });
-      const shot = await b.shot({ tag: 'login' });
-      return withImage(
-        {
-          ok: true,
-          site: args.site,
-          backend: b.name,
-          mode,
-          filled,
-          submitted,
-          page: snap,
-          screenshot: shot.file,
-          note: snap.challenge
-            ? '⚠ 停在人机校验/二次风控：请在那个可见窗口里自己点完（登录态会存进 profile）。不要反复重试。'
-            : submitted
-              ? '已提交。登录态留在浏览器 profile 里。'
-              : '已按库中配置填写，未提交。',
-        },
-        shot.file,
-      );
+
+      const snap = await readPage(b);
+      let shot = null;
+      if (snap.challenge || args.see === true) shot = await b.shot({ tag: 'login' });
+      const view = viewOf(snap, { maxChars: args.maxChars, links: 8, buttons: 6, inputs: 6 });
+      if (view.cut) {
+        const file = saveSnapshot(snap);
+        if (file) view.snapshot = file;
+      }
+      const verdict = snap.challenge
+        ? '停在人机校验'
+        : snap.loggedIn
+          ? '已登录'
+          : submitted
+            ? '已提交（看回执判断）'
+            : '已填写（未提交）';
+      const head = `登录 ${site}（${mode}）· 填好 ${filled.join(',') || '无'}${submitted ? ' · 已提交' : ''} · 结果：${verdict}`;
+      const note = snap.challenge
+        ? '⚠ 停在人机校验/二次风控：请在那个可见窗口里自己点完（登录态会留在 profile），别重试。'
+        : submitted
+          ? '已提交；登录态留在浏览器 profile 里。'
+          : '已按库中配置填写，未提交。';
+      const payload = {
+        ok: true,
+        site,
+        backend: b.name,
+        mode,
+        steps,
+        filled,
+        submitted,
+        loggedIn: snap.loggedIn,
+        challenge: snap.challenge,
+        page: jsonOf(view),
+        screenshot: shot ? shot.file : '',
+        note,
+      };
+      const content = [textBlock(args.json === true ? payload : head + '\n' + note + '\n' + receiptOf(view))];
+      if (shot && args.see === true) {
+        const img = imageBlock(shot.file);
+        if (img) content.push(img);
+      }
+      return { __mcpContent: content };
     },
   },
 
-  // ── 旧工具（保留兼容；默认不再用它们拼流程）──────────────────
+  // ── 程序接口（bili-lens 等在用；模型上网别走这两条）──────────────
 
   browse: {
-    description: '【旧】在共享浏览器打开 URL，返回标题/文本/截图路径。新代码请用 browse_open（自带摘要与序号）。',
-    inputSchema: { type: 'object', properties: { url: { type: 'string' } }, required: ['url'], additionalProperties: false },
+    description: '【旧·程序接口】browse_open 的 JSON 版：打开并回结构化页面（bili-lens 的「共享浏览器打开」在用）。模型用 browse_open。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string' },
+        maxChars: { type: 'number', description: '正文最多多少字（默认 800）' },
+      },
+      required: ['url'],
+      additionalProperties: false,
+    },
     async run(args) {
-      const b = await backend();
-      const nav = await b.navigate(args.url);
-      const snap = await readPage(b, { maxChars: 3000 });
-      const shot = await b.shot({ tag: 'browse' });
-      return { url: nav.url, title: nav.title, text: snap.text, screenshot: shot.file };
+      return tools.browse_open.run({ ...args, json: true });
     },
   },
 
   get_text: {
-    description: '【旧】返回当前页面全部可见文本（可截断）。新代码用 browse_read。',
+    description: '【旧·程序接口】只取当前页正文（browse_read 的 JSON 版，不带链接/按钮）。模型用 browse_read。',
     inputSchema: { type: 'object', properties: { maxChars: { type: 'number' } }, additionalProperties: false },
     async run(args) {
-      const b = await backend();
-      const text = await b.eval('document.body.innerText').catch(() => '');
-      return { url: await b.url(), text: String(text).slice(0, args.maxChars ?? 20000), total: String(text).length };
+      return tools.browse_read.run({ json: true, maxChars: args.maxChars ?? 4000, links: 0, buttons: 0 });
     },
   },
 
-  screenshot: {
-    description: '【旧】截图存成文件并返回路径。新代码用 browse_see（直接给图）。',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-    async run() {
-      const b = await backend();
-      const shot = await b.shot({ tag: 'shot' });
-      return { url: await b.url(), screenshot: shot.file };
-    },
-  },
-
-  click_text: {
-    description: '【旧】点包含给定文本的第一个可点元素。新代码用 browse_act（target:"text:…"）。',
-    inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
-    async run(args) {
-      const b = await backend();
-      const r = await actPage(b, { action: 'click', target: 'text:' + args.text }, { receipt: true });
-      return { url: r.page?.url || '', text: (r.page?.text || '').slice(0, 3000), page: r.page };
-    },
-  },
-
-  fill_and_submit: {
-    description: '【旧】在最后一个文本框里填内容回车。新代码用 browse_act fill + key。',
-    inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false },
-    async run(args) {
-      const b = await backend();
-      const idx = await b.eval(
-        `(() => { const list = [...document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"]')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2 }); const el = list[list.length - 1]; if (!el) return -1; document.querySelectorAll('[data-dsh-mark]').forEach((x) => { x.removeAttribute('data-bg'); x.removeAttribute('data-dsh-mark') }); el.setAttribute('data-bg', 'I0'); el.setAttribute('data-dsh-mark', '1'); return 0 })()`,
-      );
-      if (idx !== 0) throw new Error('页面上没有可见的输入框');
-      await b.eval(exprOf(pageAct, { action: 'fill', target: 'I0', value: String(args.value) }));
-      await b.keyPress('Enter');
-      await sleepMs(1500);
-      const snap = await readPage(b, { maxChars: 3000 });
-      return { url: snap.url, text: snap.text, page: snap };
-    },
-  },
-
-  press_key: {
-    description: '【旧】按一个键（Enter / Escape / ArrowDown …）。新代码用 browse_act action=key。',
-    inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'], additionalProperties: false },
-    async run(args) {
-      const b = await backend();
-      await b.keyPress(args.key);
-      await sleepMs(800);
-      return { url: await b.url(), screenshot: (await b.shot({ tag: 'key' })).file };
-    },
-  },
-
-  click: {
-    description: '【旧】按 CSS 选择器点第一个元素。新代码用 browse_act（target:"css:…"）。',
-    inputSchema: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'], additionalProperties: false },
-    async run(args) {
-      const b = await backend();
-      const r = await actPage(b, { action: 'click', target: 'css:' + args.selector }, { receipt: true });
-      return { url: r.page?.url || '', text: (r.page?.text || '').slice(0, 3000), page: r.page };
-    },
-  },
-
-  fill_field: {
-    description: '【旧】按 CSS 选择器往输入框填内容（不提交）。新代码用 browse_act fill。',
-    inputSchema: { type: 'object', properties: { selector: { type: 'string' }, value: { type: 'string' } }, required: ['selector', 'value'], additionalProperties: false },
-    async run(args) {
-      const b = await backend();
-      const r = await b.eval(exprOf(pageAct, { action: 'fill', target: 'css:' + args.selector, value: String(args.value) }));
-      if (r && r.error) throw new Error(r.error);
-      return { url: await b.url(), ok: true };
-    },
-  },
+  // ── 兜底（不在默认路径，但有些活只有它干得了）────────────────────
 
   click_at: {
     description:
@@ -1320,11 +1374,80 @@ const tools = {
   },
 };
 
-// 旧工具名 autologin 保留（指向新的 browse_login 实现，行为一致）
-tools.autologin = {
-  description: '【旧】用本地凭据库自动登录。新代码用 browse_login（可指定后端，回执更全）。',
-  inputSchema: tools.browse_login.inputSchema,
-  run: (args) => tools.browse_login.run(args),
+// ── 旧六件：2026-10-21 从默认工具面**下线**（全被 browse_act / browse_see 覆盖，
+//    它们每轮都在注入层里收费，而调用量已经归零：2026-10-15 工具面盘点里 click/fill_field 是 0 次）。
+//    要临时找回（老文档 / 老脚本）：DSH_BROWSER_LEGACY=1 起进程。
+const LEGACY = String(process.env.DSH_BROWSER_LEGACY || '') === '1';
+
+const legacyTools = {
+  screenshot: {
+    description: '【旧·需 DSH_BROWSER_LEGACY=1】截图存成文件并返回路径（用 browse_see 更好：直接给图）。',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    async run() {
+      const b = await backend();
+      const shot = await b.shot({ tag: 'shot' });
+      return { url: await b.url(), screenshot: shot.file };
+    },
+  },
+  click: {
+    description: '【旧·需 DSH_BROWSER_LEGACY=1】按 CSS 选择器点第一个元素（= browse_act target:"css:…"）。',
+    inputSchema: { type: 'object', properties: { selector: { type: 'string' } }, required: ['selector'], additionalProperties: false },
+    run: (args) => tools.browse_act.run({ action: 'click', target: 'css:' + args.selector, json: true }),
+  },
+  click_text: {
+    description: '【旧·需 DSH_BROWSER_LEGACY=1】点包含给定文本的第一个可点元素（= browse_act target:"text:…"）。',
+    inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false },
+    run: (args) => tools.browse_act.run({ action: 'click', target: 'text:' + args.text, json: true }),
+  },
+  fill_field: {
+    description: '【旧·需 DSH_BROWSER_LEGACY=1】按 CSS 选择器往输入框填内容、不提交（= browse_act fill）。',
+    inputSchema: {
+      type: 'object',
+      properties: { selector: { type: 'string' }, value: { type: 'string' } },
+      required: ['selector', 'value'],
+      additionalProperties: false,
+    },
+    run: (args) => tools.browse_act.run({ action: 'fill', target: 'css:' + args.selector, value: args.value, receipt: false, json: true }),
+  },
+  fill_and_submit: {
+    description: '【旧·需 DSH_BROWSER_LEGACY=1】在最后一个文本框里填内容并回车（= browse_act fill + key）。',
+    inputSchema: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'], additionalProperties: false },
+    async run(args) {
+      const b = await backend();
+      const idx = await b.eval(
+        `(() => { const list = [...document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"]')].filter((el) => { const r = el.getBoundingClientRect(); return r.width > 2 && r.height > 2 }); const el = list[list.length - 1]; if (!el) return -1; document.querySelectorAll('[data-dsh-mark]').forEach((x) => { x.removeAttribute('data-bg'); x.removeAttribute('data-dsh-mark') }); el.setAttribute('data-bg', 'I0'); el.setAttribute('data-dsh-mark', '1'); return 0 })()`,
+      );
+      if (idx !== 0) throw new Error('页面上没有可见的输入框');
+      await b.eval(exprOf(pageAct, { action: 'fill', target: 'I0', value: String(args.value) }));
+      await b.keyPress('Enter');
+      await sleepMs(1200);
+      const snap = await readPage(b);
+      return { url: snap.url, text: receiptOf(viewOf(snap)) };
+    },
+  },
+  press_key: {
+    description: '【旧·需 DSH_BROWSER_LEGACY=1】按一个键（= browse_act action=key）。',
+    inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'], additionalProperties: false },
+    run: (args) => tools.browse_act.run({ action: 'key', value: args.key, json: true }),
+  },
+  autologin: {
+    description: '【旧·需 DSH_BROWSER_LEGACY=1】用本地凭据库自动登录（= browse_login）。',
+    inputSchema: { type: 'object', properties: { site: { type: 'string' }, code: { type: 'string' }, submit: { type: 'boolean' } }, required: ['site'], additionalProperties: false },
+    run: (args) => tools.browse_login.run(args),
+  },
+};
+
+if (LEGACY) Object.assign(tools, legacyTools);
+
+/** 已下线工具 → 新用法（被老习惯调用时给一句能照着改的话，而不是一句 unknown tool）。 */
+const RETIRED = {
+  click: 'browse_act {action:"click", target:"css:.btn"}',
+  click_text: 'browse_act {action:"click", target:"text:登录"}',
+  fill_field: 'browse_act {action:"fill", target:"css:#q", value:"…"}',
+  fill_and_submit: 'browse_act {action:"fill"} 再 {action:"key", value:"Enter"}',
+  press_key: 'browse_act {action:"key", value:"Enter"}',
+  screenshot: 'browse_see（截图直接给图）',
+  autologin: 'browse_login',
 };
 
 function biliPageFromUrl(url) {
@@ -1341,57 +1464,86 @@ function errResult(msg) {
   return { content: [{ type: 'text', text: `ERROR: ${msg}` }], isError: true };
 }
 
-const rl = readline.createInterface({ input: process.stdin });
-rl.on('line', async (line) => {
-  let msg;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    return;
-  }
-  if (msg.method === 'initialize') {
-    process.stdout.write(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: msg.id,
-        result: {
-          protocolVersion: '2024-11-05',
-          capabilities: { tools: {} },
-          serverInfo: { name: 'browser', version: '2.0.0' },
-        },
-      }) + '\n',
-    );
-  } else if (msg.method === 'notifications/initialized' || msg.method === 'notifications/cancelled') {
-    // 无响应
-  } else if (msg.method === 'ping') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
-  } else if (msg.method === 'tools/list') {
-    process.stdout.write(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id: msg.id,
-        result: {
-          tools: Object.entries(tools).map(([name, t]) => ({ name, description: t.description, inputSchema: t.inputSchema })),
-        },
-      }) + '\n',
-    );
-  } else if (msg.method === 'tools/call') {
-    const { name, arguments: raw } = msg.params ?? {};
-    const tool = tools[name];
-    try {
-      if (!tool) throw new Error(`unknown tool: ${name}`);
-      const out = await tool.run(raw ?? {});
-      const result = out && out.__mcpContent ? { content: out.__mcpContent, isError: false } : textResult(out);
-      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
-    } catch (e) {
-      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: errResult(e.message) }) + '\n');
-    }
-  }
-});
+export { tools, legacyTools, RETIRED };
 
-rl.on('close', async () => {
+/**
+ * 起 stdio 服务器。
+ * `startServer` 与「模块主体」分开：测试可以 `import` 这个文件直接拿 tools（不 spawn 子进程），
+ * 沙箱下（不能开命名管道）也量得了工具面；真跑浏览器还是走 `node browser-mcp.mjs`。
+ */
+export function startServer() {
+  const rl = readline.createInterface({ input: process.stdin });
+  rl.on('line', async (line) => {
+    let msg;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (msg.method === 'initialize') {
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: '2024-11-05',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'browser', version: '2.1.0' },
+          },
+        }) + '\n',
+      );
+    } else if (msg.method === 'notifications/initialized' || msg.method === 'notifications/cancelled') {
+      // 无响应
+    } else if (msg.method === 'ping') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: {} }) + '\n');
+    } else if (msg.method === 'tools/list') {
+      process.stdout.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            tools: Object.entries(tools).map(([name, t]) => ({ name, description: t.description, inputSchema: t.inputSchema })),
+          },
+        }) + '\n',
+      );
+    } else if (msg.method === 'tools/call') {
+      const { name, arguments: raw } = msg.params ?? {};
+      const tool = tools[name];
+      try {
+        if (!tool) {
+          const moved = RETIRED[name];
+          throw new Error(
+            moved
+              ? `工具 ${name} 已于 2026-10-21 下线，改用 ${moved}` + (LEGACY ? '' : '（旧实现可设 DSH_BROWSER_LEGACY=1 临时找回）')
+              : `unknown tool: ${name}`,
+          );
+        }
+        const out = await tool.run(raw ?? {});
+        const result = out && out.__mcpContent ? { content: out.__mcpContent, isError: false } : textResult(out);
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result }) + '\n');
+      } catch (e) {
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: errResult(e.message) }) + '\n');
+      }
+    }
+  });
+
+  rl.on('close', async () => {
+    try {
+      if (context) await context.close();
+    } catch {}
+    process.exit(0);
+  });
+}
+
+// 只有被 `node browser-mcp.mjs` 直接跑时才起服务器；被 import（测试 / 工具面量尺）时只导出。
+const DIRECT = (() => {
   try {
-    if (context) await context.close();
-  } catch {}
-  process.exit(0);
-});
+    const here = fileURLToPath(import.meta.url).replace(/\\/g, '/').toLowerCase();
+    const argv = path.resolve(process.argv[1] || '').replace(/\\/g, '/').toLowerCase();
+    return here === argv;
+  } catch {
+    return false;
+  }
+})();
+if (DIRECT) startServer();
+
