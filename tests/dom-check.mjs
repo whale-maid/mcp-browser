@@ -146,6 +146,7 @@ const SPEC = { maxChars: 40000, linkLimit: 80, btnLimit: 40 };
   ok(scoped.nodeFound === true, 'selector 命中时 nodeFound=true');
   ok(String(scoped.text).includes('列表1') && !String(scoped.text).includes('足够长的正文'), 'selector 模式下正文只取那一块');
   ok(scoped.links.length === 2 && scoped.links.every((l) => /\/l[12]$/.test(l.href)), 'selector 模式下只列区域内的链接', scoped.links.map((l) => l.href).join(','));
+  ok(scoped.linksScoped === 2 && scoped.buttonsScoped === 1, '区域模式下「N/M」的 M 用区域内的数', `${scoped.linksScoped} / ${scoped.buttonsScoped}`);
   ok(scoped.marks.links === all.marks.links, '区域模式下全页仍然照样打标（序号不变）', `${scoped.marks.links} / ${all.marks.links}`);
 
   const miss = p.run(pageSnapshot, { ...SPEC, selector: '#no-such-node' });

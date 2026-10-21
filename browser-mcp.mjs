@@ -501,6 +501,8 @@ async function readPage(b, opts = {}) {
     scroll: data.scroll,
     selection: data.selection,
     marks: data.marks,
+    linksScoped: data.linksScoped,
+    buttonsScoped: data.buttonsScoped,
     nodeFound: data.nodeFound,
   };
 }
