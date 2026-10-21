@@ -114,7 +114,7 @@ const PAGE = `
     <input id="password" type="password" placeholder="密码" />
     <button id="submit-btn" type="submit">登 录</button>
   </form>
-  <div id="list"><a href="/l1">列表1</a><a href="/l2">列表2</a></div>
+  <div id="list"><a href="/l1">列表1</a><a href="/l2">列表2</a><button id="list-act">列表操作</button></div>
   <div style="display:none"><a href="/hidden">看不见的链接</a><button>看不见的按钮</button></div>
   <div class="login-dialog-wrap" id="dlg" style="display:none">
     <p>请阅读并同意《用户协议》与隐私政策</p>
